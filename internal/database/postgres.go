@@ -118,8 +118,22 @@ func GetMigrationModels() []MigrationModel {
 	}
 }
 
+func renameLegacyDeviceJIDColumn(db *gorm.DB) {
+	_ = db.Exec(`DO $$ BEGIN
+		IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'whatsapp_accounts' AND column_name = 'device_j_id')
+		AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'whatsapp_accounts' AND column_name = 'device_jid') THEN
+			ALTER TABLE whatsapp_accounts RENAME COLUMN device_j_id TO device_jid;
+		END IF;
+		IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'bulk_message_campaigns' AND column_name = 'template_id' AND is_nullable = 'NO') THEN
+			ALTER TABLE bulk_message_campaigns ALTER COLUMN template_id DROP NOT NULL;
+		END IF;
+	END $$;`).Error
+}
+
 // AutoMigrate runs auto migration for all models (silent mode)
 func AutoMigrate(db *gorm.DB) error {
+	renameLegacyDeviceJIDColumn(db)
+
 	migrationModels := GetMigrationModels()
 	for _, m := range migrationModels {
 		if err := db.AutoMigrate(m.Model); err != nil {
@@ -133,6 +147,8 @@ func AutoMigrate(db *gorm.DB) error {
 func RunMigrationWithProgress(db *gorm.DB, adminCfg *config.DefaultAdminConfig) error {
 	// Silence GORM logging during migration
 	silentDB := db.Session(&gorm.Session{Logger: logger.Default.LogMode(logger.Silent)})
+
+	renameLegacyDeviceJIDColumn(silentDB)
 
 	migrationModels := GetMigrationModels()
 	indexes := getIndexes()

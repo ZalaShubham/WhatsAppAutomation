@@ -103,16 +103,19 @@ func (a *App) DownloadAndSaveMedia(ctx context.Context, mediaID string, mimeType
 		return "", fmt.Errorf("failed to download media: %w", err)
 	}
 
-	// Determine file extension
+	return a.saveMediaBytesLocally(data, mimeType)
+}
+
+// saveMediaBytesLocally writes raw media bytes into the local storage subdir matching mimeType
+// and returns the relative storage path.
+func (a *App) saveMediaBytesLocally(data []byte, mimeType string) (string, error) {
 	ext := getExtensionFromMimeType(mimeType)
 	if ext == "" {
 		ext = ".bin"
 	}
 
-	// Generate unique filename
 	filename := uuid.New().String() + ext
 
-	// Determine subdirectory based on media type
 	var subdir string
 	switch {
 	case strings.HasPrefix(mimeType, "image/"):
@@ -125,18 +128,15 @@ func (a *App) DownloadAndSaveMedia(ctx context.Context, mediaID string, mimeType
 		subdir = "documents"
 	}
 
-	// Ensure directory exists
 	if err := a.ensureMediaDir(subdir); err != nil {
 		return "", fmt.Errorf("failed to create media directory: %w", err)
 	}
 
-	// Save file
 	filePath := filepath.Join(a.getMediaStoragePath(), subdir, filename)
 	if err := os.WriteFile(filePath, data, 0644); err != nil {
 		return "", fmt.Errorf("failed to save media file: %w", err)
 	}
 
-	// Return relative path for storage in database
 	relativePath := filepath.Join(subdir, filename)
 	a.Log.Info("Media saved", "path", relativePath, "size", len(data))
 

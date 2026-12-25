@@ -38,6 +38,9 @@ type AccountRequest struct {
 type AccountResponse struct {
 	ID                     uuid.UUID  `json:"id"`
 	Name                   string     `json:"name"`
+	ConnectionType         string     `json:"connection_type"`
+	DeviceJID              string     `json:"device_jid,omitempty"`
+	WAWebStatus            string     `json:"waweb_status,omitempty"`
 	AppID                  string     `json:"app_id"`
 	PhoneID                string     `json:"phone_id"`
 	BusinessID             string     `json:"business_id"`
@@ -76,7 +79,7 @@ func (a *App) ListAccounts(r *fastglue.Request) error {
 	// Convert to response format (hide sensitive data)
 	response := make([]AccountResponse, len(accounts))
 	for i, acc := range accounts {
-		response[i] = accountToResponse(acc)
+		response[i] = a.accountWithWAWebStatus(acc)
 	}
 
 	return r.SendEnvelope(map[string]any{
@@ -179,7 +182,7 @@ func (a *App) GetAccount(r *fastglue.Request) error {
 		return nil
 	}
 
-	return r.SendEnvelope(accountToResponse(*account))
+	return r.SendEnvelope(a.accountWithWAWebStatus(*account))
 }
 
 // UpdateAccount updates a WhatsApp account
@@ -197,6 +200,39 @@ func (a *App) UpdateAccount(r *fastglue.Request) error {
 	account, err := a.resolveWhatsAppAccountByID(r, id, orgID)
 	if err != nil {
 		return nil
+	}
+
+	if account.IsWhatsAppWeb() {
+		status := a.accountSessionOrDefault(account.ID)
+		if status.Status == "connected" {
+			return r.SendEnvelope(map[string]any{
+				"success":              true,
+				"connection_type":      models.ConnectionTypeWhatsAppWeb,
+				"display_phone_number": account.PhoneNumber,
+				"verified_name":        status.PushName,
+				"waweb_status":         status.Status,
+			})
+		}
+		if a.WAWeb != nil && account.DeviceJID != "" {
+			if reconnected, recErr := a.WAWeb.Reconnect(account.ID, account.Name, account.DeviceJID); recErr == nil {
+				return r.SendEnvelope(map[string]any{
+					"success":              true,
+					"connection_type":      models.ConnectionTypeWhatsAppWeb,
+					"display_phone_number": account.PhoneNumber,
+					"verified_name":        reconnected.PushName,
+					"waweb_status":         reconnected.Status,
+				})
+			} else {
+				return r.SendEnvelope(map[string]any{
+					"success": false,
+					"error":   recErr.Error(),
+				})
+			}
+		}
+		return r.SendEnvelope(map[string]any{
+			"success": false,
+			"error":   "WhatsApp Web session is not linked; pair via QR code or phone number",
+		})
 	}
 
 	oldAccount := *account // value copy for audit
@@ -287,7 +323,7 @@ func (a *App) UpdateAccount(r *fastglue.Request) error {
 	a.logAudit(orgID, userID,
 		"account", account.ID, models.AuditActionUpdated, &oldAccount, account, sensitiveChanges...)
 
-	return r.SendEnvelope(accountToResponse(*account))
+	return r.SendEnvelope(a.accountWithWAWebStatus(*account))
 }
 
 // DeleteAccount deletes a WhatsApp account
@@ -311,6 +347,10 @@ func (a *App) DeleteAccount(r *fastglue.Request) error {
 	if err := a.DB.Delete(account).Error; err != nil {
 		a.Log.Error("Failed to delete account", "error", err)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to delete account", nil, "")
+	}
+
+	if account.IsWhatsAppWeb() && a.WAWeb != nil {
+		a.WAWeb.RemoveSession(context.Background(), account.ID, account.DeviceJID)
 	}
 
 	// Invalidate cache
@@ -338,6 +378,39 @@ func (a *App) TestAccountConnection(r *fastglue.Request) error {
 	account, err := a.resolveWhatsAppAccountByID(r, id, orgID)
 	if err != nil {
 		return nil
+	}
+
+	if account.IsWhatsAppWeb() {
+		status := a.accountSessionOrDefault(account.ID)
+		if status.Status == "connected" {
+			return r.SendEnvelope(map[string]any{
+				"success":              true,
+				"connection_type":      models.ConnectionTypeWhatsAppWeb,
+				"display_phone_number": account.PhoneNumber,
+				"verified_name":        status.PushName,
+				"waweb_status":         status.Status,
+			})
+		}
+		if a.WAWeb != nil && account.DeviceJID != "" {
+			if reconnected, recErr := a.WAWeb.Reconnect(account.ID, account.Name, account.DeviceJID); recErr == nil {
+				return r.SendEnvelope(map[string]any{
+					"success":              true,
+					"connection_type":      models.ConnectionTypeWhatsAppWeb,
+					"display_phone_number": account.PhoneNumber,
+					"verified_name":        reconnected.PushName,
+					"waweb_status":         reconnected.Status,
+				})
+			} else {
+				return r.SendEnvelope(map[string]any{
+					"success": false,
+					"error":   recErr.Error(),
+				})
+			}
+		}
+		return r.SendEnvelope(map[string]any{
+			"success": false,
+			"error":   "WhatsApp Web session is not linked; pair via QR code or phone number",
+		})
 	}
 
 	// Use the comprehensive validation function
@@ -453,9 +526,16 @@ func (a *App) fetchMetaJSON(url, accessToken string) (map[string]any, int, error
 // Helper functions
 
 func accountToResponse(acc models.WhatsAppAccount) AccountResponse {
+	connType := acc.ConnectionType
+	if connType == "" {
+		connType = models.ConnectionTypeCloudAPI
+	}
 	resp := AccountResponse{
 		ID:                     acc.ID,
 		Name:                   acc.Name,
+		ConnectionType:         connType,
+		DeviceJID:              acc.DeviceJID,
+		PhoneNumber:            acc.PhoneNumber,
 		AppID:                  acc.AppID,
 		PhoneID:                acc.PhoneID,
 		BusinessID:             acc.BusinessID,
@@ -515,6 +595,39 @@ func (a *App) SubscribeApp(r *fastglue.Request) error {
 	account, err := a.resolveWhatsAppAccountByID(r, id, orgID)
 	if err != nil {
 		return nil
+	}
+
+	if account.IsWhatsAppWeb() {
+		status := a.accountSessionOrDefault(account.ID)
+		if status.Status == "connected" {
+			return r.SendEnvelope(map[string]any{
+				"success":              true,
+				"connection_type":      models.ConnectionTypeWhatsAppWeb,
+				"display_phone_number": account.PhoneNumber,
+				"verified_name":        status.PushName,
+				"waweb_status":         status.Status,
+			})
+		}
+		if a.WAWeb != nil && account.DeviceJID != "" {
+			if reconnected, recErr := a.WAWeb.Reconnect(account.ID, account.Name, account.DeviceJID); recErr == nil {
+				return r.SendEnvelope(map[string]any{
+					"success":              true,
+					"connection_type":      models.ConnectionTypeWhatsAppWeb,
+					"display_phone_number": account.PhoneNumber,
+					"verified_name":        reconnected.PushName,
+					"waweb_status":         reconnected.Status,
+				})
+			} else {
+				return r.SendEnvelope(map[string]any{
+					"success": false,
+					"error":   recErr.Error(),
+				})
+			}
+		}
+		return r.SendEnvelope(map[string]any{
+			"success": false,
+			"error":   "WhatsApp Web session is not linked; pair via QR code or phone number",
+		})
 	}
 
 	// Subscribe the app to webhooks
@@ -886,6 +999,39 @@ func (a *App) RegisterPhoneNumber(r *fastglue.Request) error {
 	account, err := a.resolveWhatsAppAccountByID(r, id, orgID)
 	if err != nil {
 		return nil
+	}
+
+	if account.IsWhatsAppWeb() {
+		status := a.accountSessionOrDefault(account.ID)
+		if status.Status == "connected" {
+			return r.SendEnvelope(map[string]any{
+				"success":              true,
+				"connection_type":      models.ConnectionTypeWhatsAppWeb,
+				"display_phone_number": account.PhoneNumber,
+				"verified_name":        status.PushName,
+				"waweb_status":         status.Status,
+			})
+		}
+		if a.WAWeb != nil && account.DeviceJID != "" {
+			if reconnected, recErr := a.WAWeb.Reconnect(account.ID, account.Name, account.DeviceJID); recErr == nil {
+				return r.SendEnvelope(map[string]any{
+					"success":              true,
+					"connection_type":      models.ConnectionTypeWhatsAppWeb,
+					"display_phone_number": account.PhoneNumber,
+					"verified_name":        reconnected.PushName,
+					"waweb_status":         reconnected.Status,
+				})
+			} else {
+				return r.SendEnvelope(map[string]any{
+					"success": false,
+					"error":   recErr.Error(),
+				})
+			}
+		}
+		return r.SendEnvelope(map[string]any{
+			"success": false,
+			"error":   "WhatsApp Web session is not linked; pair via QR code or phone number",
+		})
 	}
 
 	oldAccount := *account

@@ -12,8 +12,10 @@ type BulkMessageCampaign struct {
 	OrganizationID       uuid.UUID      `gorm:"type:uuid;index;not null" json:"organization_id"`
 	WhatsAppAccount      string         `gorm:"size:100;index;not null" json:"whatsapp_account"` // References WhatsAppAccount.Name
 	Name                 string         `gorm:"size:255;not null" json:"name"`
-	TemplateID           uuid.UUID      `gorm:"type:uuid;not null" json:"template_id"`
-	HeaderMediaID        string         `gorm:"type:text" json:"header_media_id"`         // Meta media ID (from uploaded media)
+	TemplateID           *uuid.UUID     `gorm:"type:uuid" json:"template_id,omitempty"`
+	CustomMessage        string         `gorm:"type:text" json:"custom_message,omitempty"`
+	SendDelaySeconds     int            `gorm:"default:3" json:"send_delay_seconds"`
+	HeaderMediaID        string         `gorm:"type:text" json:"header_media_id"`         // Meta media ID (or "local" for WhatsApp Web)
 	HeaderMediaFilename  string         `gorm:"type:text" json:"header_media_filename"`   // Original filename
 	HeaderMediaMimeType  string         `gorm:"type:text" json:"header_media_mime_type"`  // MIME type (image/jpeg, video/mp4, etc.)
 	HeaderMediaLocalPath string         `gorm:"type:text" json:"header_media_local_path"` // Local file path for preview

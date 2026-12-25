@@ -14,6 +14,7 @@ import (
 	"github.com/shridarpatil/whatomate/internal/queue"
 	"github.com/shridarpatil/whatomate/internal/storage"
 	"github.com/shridarpatil/whatomate/internal/tts"
+	"github.com/shridarpatil/whatomate/internal/waweb"
 	"github.com/shridarpatil/whatomate/internal/websocket"
 	"github.com/shridarpatil/whatomate/pkg/whatsapp"
 	"github.com/valyala/fasthttp"
@@ -28,7 +29,9 @@ type App struct {
 	DB                *gorm.DB
 	Redis             *redis.Client
 	Log               logf.Logger
+	// WhatsApp handles Meta Cloud API requests; WAWeb handles linked WhatsApp Web devices (nil when uninitialized)
 	WhatsApp          *whatsapp.Client
+	WAWeb             *waweb.Manager
 	WSHub             *websocket.Hub
 	Queue             queue.Queue
 	CampaignSubCancel context.CancelFunc

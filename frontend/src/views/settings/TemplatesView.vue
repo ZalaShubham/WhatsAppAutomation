@@ -18,6 +18,7 @@ interface WhatsAppAccount {
   id: string
   name: string
   phone_id: string
+  connection_type?: string
 }
 
 interface Template {
@@ -246,15 +247,28 @@ async function confirmDeleteTemplate() {
 
 /** Quality is only worth showing once Meta has rated the template. */
 const hasQuality = (rating?: string) => !!rating && rating.toUpperCase() !== 'UNKNOWN'
-const syncDisabledReason = computed(() =>
-  !selectedAccount.value || selectedAccount.value === 'all' ? t('templates.chooseAccountToSync') : undefined)
+const isWhatsAppWebAccount = (acc?: WhatsAppAccount) =>
+  acc?.connection_type === 'whatsapp_web' || (acc?.phone_id || '').startsWith('waweb:')
+const hasOnlyWhatsAppWebAccounts = computed(() =>
+  accounts.value.length > 0 && accounts.value.every(isWhatsAppWebAccount)
+)
+const syncDisabledReason = computed(() => {
+  if (!selectedAccount.value || selectedAccount.value === 'all') {
+    return t('templates.chooseAccountToSync')
+  }
+  const acc = accounts.value.find(a => a.name === selectedAccount.value)
+  if (isWhatsAppWebAccount(acc)) {
+    return t('templates.noMetaSyncForWaWeb', 'WhatsApp Web templates are stored locally — no Meta sync needed')
+  }
+  return undefined
+})
 </script>
 
 <template>
   <div class="flex flex-col h-full">
     <PageHeader :title="$t('templates.title')" :description="$t('templates.subtitle')" :icon="FileText">
       <template #actions>
-        <button type="button" class="outline small" :aria-busy="isSyncing ? 'true' : undefined" :disabled="isSyncing || !!syncDisabledReason" :title="syncDisabledReason" @click="syncTemplates">
+        <button v-if="!hasOnlyWhatsAppWebAccounts" type="button" class="outline small" :aria-busy="isSyncing ? 'true' : undefined" :disabled="isSyncing || !!syncDisabledReason" :title="syncDisabledReason" @click="syncTemplates">
           <RefreshCw v-if="!isSyncing" :size="16" />
           {{ $t('templates.syncFromMeta') }}
         </button>
@@ -335,7 +349,7 @@ const syncDisabledReason = computed(() =>
           </template>
           <template #empty-action>
             <div class="hstack items-center justify-center gap-2">
-              <button type="button" class="outline small" :disabled="!!syncDisabledReason" :title="syncDisabledReason" @click="syncTemplates">
+              <button v-if="!hasOnlyWhatsAppWebAccounts" type="button" class="outline small" :disabled="!!syncDisabledReason" :title="syncDisabledReason" @click="syncTemplates">
                 <RefreshCw :size="16" />
                 {{ $t('templates.syncFromMeta') }}
               </button>

@@ -2,7 +2,7 @@
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { campaignsService, templatesService, api } from '@/services/api'
+import { campaignsService, templatesService, tagsService, api } from '@/services/api'
 import { wsService } from '@/services/websocket'
 import { toast } from '@/lib/toast'
 import { useUnsavedChangesGuard } from '@/composables/useUnsavedChangesGuard'
@@ -29,6 +29,7 @@ import {
   Upload,
   FileSpreadsheet,
   Download,
+  Tags,
 } from '@/lib/icons'
 import { campaignTone, humanize, type StatusTone } from '@/lib/status'
 
@@ -38,6 +39,8 @@ interface Campaign {
   whatsapp_account?: string
   template_id?: string
   template_name?: string
+  custom_message?: string
+  send_delay_seconds?: number
   header_media_id?: string
   header_media_filename?: string
   header_media_mime_type?: string
@@ -59,6 +62,8 @@ interface Campaign {
 interface Account {
   id: string
   name: string
+  connection_type?: string
+  is_default_outgoing?: boolean
 }
 
 interface Template {
@@ -69,6 +74,8 @@ interface Template {
   body_content?: string
   header_type?: string
   header_content?: string
+  footer_content?: string
+  buttons?: any[]
 }
 
 interface Recipient {
@@ -105,8 +112,53 @@ const form = ref({
   name: '',
   whatsapp_account: '',
   template_id: '',
+  custom_message: '',
+  send_delay_seconds: 3,
   scheduled_at: '',
 })
+
+const selectedAccountObj = computed(() =>
+  accounts.value.find(a => a.name === form.value.whatsapp_account) || null
+)
+const isWhatsAppWebAccount = computed(() =>
+  selectedAccountObj.value?.connection_type === 'whatsapp_web'
+)
+
+function appendVariable(variableName: string) {
+  const token = `{{${variableName}}}`
+  form.value.custom_message = form.value.custom_message
+    ? `${form.value.custom_message}${form.value.custom_message.endsWith(' ') ? '' : ' '}${token}`
+    : token
+}
+
+function applySavedTemplate(event: Event) {
+  const select = event.target as HTMLSelectElement
+  const tpl = templates.value.find((item: any) => item.id === select.value)
+  if (!tpl) return
+  const parts: string[] = []
+  if (tpl.header_type === 'TEXT' && tpl.header_content) {
+    parts.push(`*${tpl.header_content}*`)
+  }
+  if (tpl.body_content) {
+    parts.push(tpl.body_content)
+  }
+  if (tpl.footer_content) {
+    parts.push(`_${tpl.footer_content}_`)
+  }
+  if (Array.isArray(tpl.buttons) && tpl.buttons.length > 0) {
+    const btnLines = tpl.buttons
+      .map((b: any) => {
+        const text = b.text || ''
+        if (b.url) return `• ${text ? `${text}: ` : ''}${b.url}`
+        if (b.phone_number) return `• ${text ? `${text}: ` : ''}${b.phone_number}`
+        return text ? `• ${text}` : ''
+      })
+      .filter(Boolean)
+    if (btnLines.length > 0) parts.push(btnLines.join('\n'))
+  }
+  form.value.custom_message = parts.join('\n\n')
+  select.value = ''
+}
 
 const breadcrumbs = computed(() => [
   { label: t('nav.campaigns', 'Campaigns'), href: '/campaigns' },
@@ -148,7 +200,10 @@ const auditRefreshKey = ref(0)
 const existingMediaUrl = ref<string | null>(null)
 const showMediaUpload = ref(false)
 const recipientsInput = ref('')
-const addRecipientsTab = ref('manual')
+const addRecipientsTab = ref('contacts')
+const availableTags = ref<Array<{ id?: string; name: string }>>([])
+const selectedContactTags = ref<string[]>([])
+const contactImportMode = ref<'all' | 'tags'>('all')
 const csvFile = ref<File | null>(null)
 const csvInput = ref<HTMLInputElement | null>(null)
 
@@ -161,11 +216,22 @@ const {
   file: mediaFile,
   previewUrl: mediaPreview,
   needsMedia: templateNeedsMedia,
-  acceptTypes: mediaAcceptTypes,
-  mediaLabel,
+  acceptTypes: templateAcceptTypes,
+  mediaLabel: templateMediaLabel,
   handleFileChange: handleMediaFileChange,
   clear: clearMedia,
 } = useHeaderMedia(selectedTemplateHeaderType)
+const allowMediaUpload = computed(() => isWhatsAppWebAccount.value || templateNeedsMedia.value)
+const mediaAcceptTypes = computed(() =>
+  isWhatsAppWebAccount.value
+    ? 'image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx'
+    : templateAcceptTypes.value
+)
+const mediaLabel = computed(() =>
+  isWhatsAppWebAccount.value
+    ? t('campaigns.attachmentOptional', 'Media attachment (optional)')
+    : templateMediaLabel.value
+)
 const isUploadingMedia = ref(false)
 
 // Template parameter helpers. Header and body are tracked separately so that
@@ -194,6 +260,10 @@ const templateHeaderParamName = computed<string | null>(() => {
 })
 
 const templateBodyParamNames = computed<string[]>(() => {
+  if (isWhatsAppWebAccount.value) {
+    const builtIn = new Set(['name', 'recipient_name', 'phone', 'phone_number'])
+    return extractParamNames(form.value.custom_message).filter(p => !builtIn.has(p.toLowerCase()))
+  }
   if (!selectedTemplate.value) return []
   return extractParamNames(selectedTemplate.value.body_content)
 })
@@ -270,6 +340,12 @@ async function loadAccounts() {
   try {
     const response = await api.get('/accounts')
     accounts.value = (response.data as any).data?.accounts || []
+    if (isNew.value && !form.value.whatsapp_account && accounts.value.length > 0) {
+      const def = accounts.value.find(a => a.is_default_outgoing) || accounts.value[0]
+      if (def) {
+        form.value.whatsapp_account = def.name
+      }
+    }
   } catch {
     accounts.value = []
   }
@@ -325,6 +401,8 @@ function syncForm() {
     name: campaign.value.name || '',
     whatsapp_account: campaign.value.whatsapp_account || '',
     template_id: campaign.value.template_id || '',
+    custom_message: campaign.value.custom_message || '',
+    send_delay_seconds: campaign.value.send_delay_seconds || 3,
     scheduled_at: campaign.value.scheduled_at ? campaign.value.scheduled_at.slice(0, 16) : '',
   }
 }
@@ -364,12 +442,27 @@ async function save() {
     toast.error(t('campaigns.nameRequired', 'Campaign name is required'))
     return
   }
+  if (!form.value.whatsapp_account) {
+    toast.error(t('campaigns.selectAccountFirst', 'Please select a WhatsApp account first'))
+    return
+  }
+  if (isWhatsAppWebAccount.value) {
+    if (!form.value.custom_message.trim() && !mediaFile.value && !campaign.value?.header_media_filename) {
+      toast.error(t('campaigns.marketingMessageRequired', 'Enter a marketing message or attach media'))
+      return
+    }
+  } else if (!form.value.template_id) {
+    toast.error(t('campaigns.templateRequired', 'Please select a template'))
+    return
+  }
   isSaving.value = true
   try {
     const payload: Record<string, any> = {
       name: form.value.name,
       whatsapp_account: form.value.whatsapp_account || undefined,
-      template_id: form.value.template_id || undefined,
+      template_id: isWhatsAppWebAccount.value ? undefined : (form.value.template_id || undefined),
+      custom_message: isWhatsAppWebAccount.value ? form.value.custom_message : undefined,
+      send_delay_seconds: isWhatsAppWebAccount.value ? Number(form.value.send_delay_seconds || 3) : undefined,
       scheduled_at: form.value.scheduled_at || undefined,
     }
     if (isNew.value) {
@@ -532,7 +625,9 @@ async function deleteRecipient(recipientId: string) {
 async function openAddRecipientsDialog() {
   recipientsInput.value = ''
   csvFile.value = null
-  addRecipientsTab.value = 'manual'
+  selectedContactTags.value = []
+  contactImportMode.value = 'all'
+  addRecipientsTab.value = 'contacts'
 
   // Fetch template details if needed
   if (campaign.value?.template_id && !selectedTemplate.value) {
@@ -544,7 +639,50 @@ async function openAddRecipientsDialog() {
     }
   }
 
+  try {
+    const tagRes = await tagsService.list({ limit: 100 })
+    const tagData = (tagRes.data as any).data || tagRes.data
+    availableTags.value = tagData?.tags || []
+  } catch {
+    availableTags.value = []
+  }
+
   showAddRecipientsDialog.value = true
+}
+
+function toggleContactTag(tagName: string) {
+  if (selectedContactTags.value.includes(tagName)) {
+    selectedContactTags.value = selectedContactTags.value.filter(t => t !== tagName)
+  } else {
+    selectedContactTags.value = [...selectedContactTags.value, tagName]
+  }
+}
+
+async function importFromContacts() {
+  if (!campaign.value) return
+  if (contactImportMode.value === 'tags' && selectedContactTags.value.length === 0) {
+    toast.error(t('campaigns.selectAtLeastOneTag', 'Select at least one tag'))
+    return
+  }
+  isAddingRecipients.value = true
+  try {
+    const response = await campaignsService.addRecipientsFromContacts(
+      campaign.value.id,
+      contactImportMode.value === 'all' ? { all: true } : { tags: selectedContactTags.value }
+    )
+    const result = (response.data as any).data
+    toast.success(t('campaigns.recipientsImportResult', {
+      added: result?.added_count ?? 0,
+      skipped: result?.skipped_count ?? 0,
+    }))
+    showAddRecipientsDialog.value = false
+    await loadCampaign()
+    await loadRecipients()
+  } catch (err: unknown) {
+    toast.error(getErrorMessage(err, t('campaigns.addRecipientsFailed', 'Failed to add recipients')))
+  } finally {
+    isAddingRecipients.value = false
+  }
 }
 
 const manualInputValidation = computed(() => {
@@ -979,7 +1117,7 @@ onUnmounted(() => {
             <option v-for="account in accounts" :key="account.name" :value="account.name">{{ account.name }}</option>
           </select>
         </label>
-        <label data-field>
+        <label v-if="!isWhatsAppWebAccount" data-field>
           {{ $t('campaigns.template', 'Template') }}
           <select v-model="form.template_id" :disabled="!isDraft || !form.whatsapp_account">
             <option value="" disabled>{{ form.whatsapp_account ? $t('campaigns.selectTemplate', 'Select template') : $t('campaigns.selectAccountFirst', 'Select an account first') }}</option>
@@ -987,9 +1125,48 @@ onUnmounted(() => {
           </select>
         </label>
 
+        <!-- Direct Marketing Composer (WhatsApp Web accounts) -->
+        <template v-else>
+          <label v-if="isDraft && templates.filter(t => t.id).length > 0" data-field>
+            {{ $t('campaigns.loadFromTemplate', 'Load from saved template (optional)') }}
+            <select @change="applySavedTemplate">
+              <option value="">{{ $t('campaigns.chooseSavedTemplate', 'Choose a template to insert...') }}</option>
+              <option v-for="tmpl in templates.filter(t => t.id)" :key="tmpl.id" :value="tmpl.id">
+                {{ tmpl.display_name || tmpl.name }}
+              </option>
+            </select>
+          </label>
+          <label data-field>
+            <span class="hstack justify-between items-center">
+              <span>{{ $t('campaigns.marketingMessage', 'Marketing message') }} *</span>
+              <span v-if="isDraft" class="hstack gap-1">
+                <button type="button" class="outline small" @click="appendVariable('name')">+ &#123;&#123;name&#125;&#125;</button>
+                <button type="button" class="outline small" @click="appendVariable('phone')">+ &#123;&#123;phone&#125;&#125;</button>
+              </span>
+            </span>
+            <textarea
+              v-model="form.custom_message"
+              :disabled="!isDraft"
+              rows="5"
+              :placeholder="$t('campaigns.marketingMessagePlaceholder')"
+            />
+            <small data-hint>{{ $t('campaigns.marketingMessageHint') }}</small>
+          </label>
+
+          <label data-field>
+            {{ $t('campaigns.sendDelay', 'Sending delay per message') }}
+            <select v-model.number="form.send_delay_seconds" :disabled="!isDraft">
+              <option :value="2">2 seconds (Fast)</option>
+              <option :value="3">3 seconds (Recommended)</option>
+              <option :value="5">5 seconds (Safe pacing)</option>
+              <option :value="10">10 seconds (Extra safe)</option>
+            </select>
+          </label>
+        </template>
+
         <!-- Media Upload Section -->
-        <div v-if="templateNeedsMedia" class="vstack gap-2">
-          <strong>{{ $t('campaigns.headerMedia', 'Header Media') }}</strong>
+        <div v-if="allowMediaUpload" class="vstack gap-2">
+          <strong>{{ isWhatsAppWebAccount ? $t('campaigns.attachmentOptional', 'Media attachment (optional)') : $t('campaigns.headerMedia', 'Header Media') }}</strong>
           <!-- Show existing media with preview -->
           <div v-if="campaign?.header_media_filename && !mediaFile" class="vstack gap-2">
             <!-- Image preview -->
@@ -1202,6 +1379,16 @@ onUnmounted(() => {
         type="button"
         role="tab"
         class="flex-1"
+        :aria-selected="addRecipientsTab === 'contacts'"
+        @click="addRecipientsTab = 'contacts'"
+      >
+        <Tags :size="16" />
+        {{ $t('campaigns.fromContactsTab', 'From Contacts / Tags') }}
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="flex-1"
         :aria-selected="addRecipientsTab === 'manual'"
         @click="addRecipientsTab = 'manual'"
       >
@@ -1218,6 +1405,53 @@ onUnmounted(() => {
         <FileSpreadsheet :size="16" />
         {{ $t('campaigns.csvUpload', 'CSV Upload') }}
       </button>
+    </div>
+
+    <!-- From Contacts / Tags Tab -->
+    <div v-if="addRecipientsTab === 'contacts'" role="tabpanel">
+      <div class="vstack gap-3">
+        <label class="hstack gap-2 items-center">
+          <input v-model="contactImportMode" type="radio" value="all" />
+          <span>{{ $t('campaigns.contactFilterAll', 'All eligible contacts (respects opt-outs)') }}</span>
+        </label>
+        <label class="hstack gap-2 items-center">
+          <input v-model="contactImportMode" type="radio" value="tags" />
+          <span>{{ $t('campaigns.contactFilterTags', 'Filter by contact tags') }}</span>
+        </label>
+
+        <div v-if="contactImportMode === 'tags'" class="vstack gap-2">
+          <p v-if="availableTags.length === 0" class="text-light" style="font-size: 0.875rem; margin: 0;">
+            {{ $t('campaigns.noTagsYet', 'No tags found yet; select All Contacts above.') }}
+          </p>
+          <div v-else class="hstack gap-2 flex-wrap">
+            <label
+              v-for="tag in availableTags"
+              :key="tag.name"
+              class="badge hstack gap-1 items-center"
+              style="cursor: pointer;"
+            >
+              <input
+                type="checkbox"
+                :checked="selectedContactTags.includes(tag.name)"
+                @change="toggleContactTag(tag.name)"
+              />
+              <span>{{ tag.name }}</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="hstack justify-end">
+          <button
+            type="button"
+            :disabled="isAddingRecipients || (contactImportMode === 'tags' && selectedContactTags.length === 0)"
+            :aria-busy="isAddingRecipients ? 'true' : undefined"
+            @click="importFromContacts"
+          >
+            <Users v-if="!isAddingRecipients" :size="16" />
+            {{ isAddingRecipients ? $t('common.adding', 'Adding...') : $t('campaigns.importContacts', 'Import matching contacts') }}
+          </button>
+        </div>
+      </div>
     </div>
 
     <!-- Manual Entry Tab -->

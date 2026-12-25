@@ -431,7 +431,7 @@ func (a *App) ImportData(r *fastglue.Request) error {
 	// Build column index mapping
 	colIndex := make(map[string]int)
 	for i, h := range header {
-		h = strings.TrimSpace(h)
+		h = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(h), "\uFEFF"))
 		// Apply column mapping if provided
 		if mapped, ok := columnMapping[h]; ok {
 			colIndex[mapped] = i

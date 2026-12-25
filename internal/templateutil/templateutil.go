@@ -260,3 +260,117 @@ func TemplateMessageData(headerText string, buttons []any, urlParams map[string]
 	}
 	return data
 }
+
+// FormatAsPlainText renders a WhatsApp template (optional TEXT header, body,
+// footer, and buttons) into formatted WhatsApp plain text for WhatsApp Web sends.
+func FormatAsPlainText(
+	headerType, headerContent, bodyContent, footerContent string,
+	headerParams, bodyParams, buttonURLParams map[string]string,
+	buttons []any,
+) string {
+	var b strings.Builder
+
+	if header := strings.TrimSpace(HeaderText(headerType, headerContent, headerParams, bodyParams)); header != "" {
+		b.WriteString("*")
+		b.WriteString(header)
+		b.WriteString("*")
+	}
+
+	if body := strings.TrimSpace(ReplaceWithStringParams(bodyContent, bodyParams)); body != "" {
+		if b.Len() > 0 {
+			b.WriteString("\n\n")
+		}
+		b.WriteString(body)
+	}
+
+	if footer := strings.TrimSpace(footerContent); footer != "" {
+		if b.Len() > 0 {
+			b.WriteString("\n\n")
+		}
+		b.WriteString("_")
+		b.WriteString(footer)
+		b.WriteString("_")
+	}
+
+	resolvedBtns := ResolveButtons(buttons, buttonURLParams)
+	for _, raw := range resolvedBtns {
+		btn, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		text, _ := btn["text"].(string)
+		btnType, _ := btn["type"].(string)
+		urlStr, _ := btn["url"].(string)
+		phoneStr, _ := btn["phone_number"].(string)
+		exampleStr, _ := btn["example"].(string)
+
+		line := strings.TrimSpace(text)
+		switch strings.ToUpper(btnType) {
+		case "URL":
+			if urlStr != "" {
+				if line != "" {
+					line += ": " + urlStr
+				} else {
+					line = urlStr
+				}
+			}
+		case "PHONE_NUMBER":
+			if phoneStr != "" {
+				if line != "" {
+					line += ": " + phoneStr
+				} else {
+					line = phoneStr
+				}
+			}
+		case "COPY_CODE", "OTP":
+			if exampleStr != "" {
+				if line != "" {
+					line += " (" + exampleStr + ")"
+				} else {
+					line = exampleStr
+				}
+			}
+		}
+
+		if line == "" {
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteString("\n")
+		}
+		b.WriteString("• ")
+		b.WriteString(line)
+	}
+
+	return b.String()
+}
+
+// LocalHeaderMediaMime returns the normalized message type ("image", "video",
+// "document") and default MIME type when headerContent points to a locally saved
+// media path rather than a Meta handle or HTTP URL. Returns empty strings otherwise.
+func LocalHeaderMediaMime(headerType, headerContent string) (string, string) {
+	if headerContent == "" || strings.Contains(headerContent, "::") ||
+		strings.HasPrefix(headerContent, "http://") || strings.HasPrefix(headerContent, "https://") {
+		return "", ""
+	}
+	lowerPath := strings.ToLower(headerContent)
+	switch strings.ToUpper(headerType) {
+	case "IMAGE":
+		if strings.HasSuffix(lowerPath, ".png") {
+			return "image", "image/png"
+		}
+		if strings.HasSuffix(lowerPath, ".webp") {
+			return "image", "image/webp"
+		}
+		return "image", "image/jpeg"
+	case "VIDEO":
+		return "video", "video/mp4"
+	case "DOCUMENT":
+		if strings.HasSuffix(lowerPath, ".pdf") {
+			return "document", "application/pdf"
+		}
+		return "document", "application/octet-stream"
+	default:
+		return "", ""
+	}
+}

@@ -148,7 +148,8 @@ func (a *App) CreateTemplate(r *fastglue.Request) error {
 	}
 
 	// Verify account belongs to organization
-	if _, err := a.resolveWhatsAppAccount(orgID, req.WhatsAppAccount); err != nil {
+	account, err := a.resolveWhatsAppAccount(orgID, req.WhatsAppAccount)
+	if err != nil {
 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "WhatsApp account not found", nil, "")
 	}
 
@@ -166,6 +167,14 @@ func (a *App) CreateTemplate(r *fastglue.Request) error {
 		displayName = req.Name
 	}
 
+	// WhatsApp Web accounts store reusable templates locally with immediate APPROVED status.
+	status := "DRAFT" // Local draft until submitted to Meta
+	qualityRating := "UNKNOWN"
+	if account.IsWhatsAppWeb() {
+		status = string(models.TemplateStatusApproved)
+		qualityRating = ""
+	}
+
 	template := models.Template{
 		OrganizationID:            orgID,
 		WhatsAppAccount:           req.WhatsAppAccount,
@@ -173,7 +182,7 @@ func (a *App) CreateTemplate(r *fastglue.Request) error {
 		DisplayName:               displayName,
 		Language:                  req.Language,
 		Category:                  strings.ToUpper(req.Category),
-		Status:                    "DRAFT", // Local draft until submitted to Meta
+		Status:                    status,
 		HeaderType:                strings.ToUpper(req.HeaderType),
 		HeaderContent:             req.HeaderContent,
 		BodyContent:               req.BodyContent,
@@ -184,7 +193,7 @@ func (a *App) CreateTemplate(r *fastglue.Request) error {
 		CodeExpirationMinutes:     req.CodeExpirationMinutes,
 		CreatedByID:               &userID,
 		UpdatedByID:               &userID,
-		QualityRating:             "UNKNOWN",
+		QualityRating:             qualityRating,
 	}
 
 	if err := a.DB.Create(&template).Error; err != nil {
@@ -248,8 +257,11 @@ func (a *App) UpdateTemplate(r *fastglue.Request) error {
 	// Capture old state for audit diff
 	oldTemplate := *template
 
-	// When editing approved or rejected templates, set to DRAFT to indicate local changes pending submission
-	if template.Status == "APPROVED" || template.Status == "REJECTED" {
+	account, acctErr := a.resolveWhatsAppAccount(orgID, template.WhatsAppAccount)
+	if acctErr == nil && account.IsWhatsAppWeb() {
+		template.Status = string(models.TemplateStatusApproved)
+	} else if template.Status == "APPROVED" || template.Status == "REJECTED" {
+		// When editing approved or rejected Meta templates, set to DRAFT to indicate local changes pending submission
 		template.Status = "DRAFT"
 	}
 
@@ -343,7 +355,7 @@ func (a *App) DeleteTemplate(r *fastglue.Request) error {
 
 	// If template exists on Meta, delete it there too
 	if template.MetaTemplateID != "" {
-		if account, err := a.resolveWhatsAppAccount(orgID, template.WhatsAppAccount); err == nil {
+		if account, err := a.resolveWhatsAppAccount(orgID, template.WhatsAppAccount); err == nil && !account.IsWhatsAppWeb() {
 			// Delete from Meta API
 			go a.deleteTemplateFromMeta(account, template.Name)
 		}
@@ -396,6 +408,26 @@ func (a *App) SubmitTemplate(r *fastglue.Request) error {
 	account, err := a.resolveWhatsAppAccount(orgID, template.WhatsAppAccount)
 	if err != nil {
 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "WhatsApp account not found", nil, "")
+	}
+
+	// WhatsApp Web accounts keep local templates approved directly without Meta submission
+	if account.IsWhatsAppWeb() {
+		if err := a.DB.Model(&models.Template{}).
+			Where("id = ?", template.ID).
+			Update("status", string(models.TemplateStatusApproved)).Error; err != nil {
+			return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to activate template", nil, "")
+		}
+		_ = a.DB.First(template, "id = ?", template.ID).Error
+		a.logAudit(orgID, userID,
+			"template", template.ID, models.AuditActionUpdated, nil, nil,
+			map[string]any{"field": "published", "old_value": oldStatus, "new_value": template.Status},
+		)
+		return r.SendEnvelope(map[string]any{
+			"message":          "Template activated for WhatsApp Web",
+			"meta_template_id": "",
+			"status":           template.Status,
+			"template":         templateToResponse(*template),
+		})
 	}
 
 	// Check if this is an update to an existing template on Meta
@@ -525,6 +557,13 @@ func (a *App) SyncTemplates(r *fastglue.Request) error {
 	account, err := a.resolveWhatsAppAccount(orgID, accountName)
 	if err != nil {
 		return r.SendErrorEnvelope(fasthttp.StatusNotFound, "WhatsApp account not found", nil, "")
+	}
+
+	if account.IsWhatsAppWeb() {
+		return r.SendEnvelope(map[string]any{
+			"message": "WhatsApp Web templates are stored locally — no Meta sync needed",
+			"count":   0,
+		})
 	}
 
 	// Fetch templates from Meta API
@@ -711,8 +750,7 @@ func (a *App) UploadTemplateMedia(r *fastglue.Request) error {
 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "WhatsApp account not found", nil, "")
 	}
 
-	// Check if account has app_id configured
-	if account.AppID == "" {
+	if !account.IsWhatsAppWeb() && account.AppID == "" {
 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "WhatsApp account does not have app_id configured. Please update the account settings.", nil, "")
 	}
 
@@ -753,6 +791,20 @@ func (a *App) UploadTemplateMedia(r *fastglue.Request) error {
 		default:
 			mimeType = "application/octet-stream"
 		}
+	}
+
+	if account.IsWhatsAppWeb() {
+		localPath, err := a.saveMediaBytesLocally(fileData, mimeType)
+		if err != nil {
+			a.Log.Error("Failed to store template media locally", "error", err)
+			return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to save template media", nil, "")
+		}
+		return r.SendEnvelope(map[string]any{
+			"handle":    localPath,
+			"filename":  fileHeader.Filename,
+			"mime_type": mimeType,
+			"size":      fileHeader.Size,
+		})
 	}
 
 	// Create whatsapp account with AppID

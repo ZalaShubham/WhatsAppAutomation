@@ -339,3 +339,42 @@ func TestApp_ImportData_AssigneeMembership(t *testing.T) {
 	require.NoError(t, app.DB.First(&contact, "organization_id = ? AND phone_number = ?", org.ID, "15550001234").Error)
 	require.Equal(t, &agent.ID, contact.AssignedUserID)
 }
+
+func TestApp_ImportData_UTF8BOMAndDisplayHeaders(t *testing.T) {
+	app := newTestApp(t)
+	org := testutil.CreateTestOrganization(t, app.DB)
+	role := contactsExportRole(t, app.DB, org.ID)
+	user := testutil.CreateTestUser(t, app.DB, org.ID, testutil.WithRoleID(&role.ID))
+
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	require.NoError(t, form.WriteField("table", "contacts"))
+	file, err := form.CreateFormFile("file", "contacts.csv")
+	require.NoError(t, err)
+	_, err = fmt.Fprint(file, "\uFEFFPhone number,Name,WhatsApp account,Tags,Assigned user ID\n"+
+		"+919876500001,Aarav Patel,,\"Customer,VIP\",\n")
+	require.NoError(t, err)
+	require.NoError(t, form.Close())
+
+	req := testutil.NewRequest(t)
+	req.RequestCtx.Request.Header.SetContentType(form.FormDataContentType())
+	req.RequestCtx.Request.SetBody(body.Bytes())
+	testutil.SetAuthContext(req, org.ID, user.ID)
+	require.NoError(t, app.ImportData(req))
+	require.Equal(t, fasthttp.StatusOK, testutil.GetResponseStatusCode(req), string(testutil.GetResponseBody(req)))
+
+	var result struct {
+		Data struct {
+			Created int
+			Errors  int
+		}
+	}
+	require.NoError(t, json.Unmarshal(testutil.GetResponseBody(req), &result))
+	require.Equal(t, 1, result.Data.Created)
+	require.Zero(t, result.Data.Errors)
+
+	var contact models.Contact
+	require.NoError(t, app.DB.First(&contact, "organization_id = ? AND phone_number = ?", org.ID, "919876500001").Error)
+	assert.Equal(t, "Aarav Patel", contact.ProfileName)
+	assert.Equal(t, models.JSONBArray{"Customer", "VIP"}, contact.Tags)
+}

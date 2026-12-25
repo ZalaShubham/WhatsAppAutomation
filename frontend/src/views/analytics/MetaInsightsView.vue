@@ -112,6 +112,10 @@ const fetchAccounts = async () => {
     const response = await metaAnalyticsService.getAccounts()
     const data = (response.data as any).data || response.data
     accounts.value = data.accounts || []
+    if (selectedAccountId.value !== 'all' && !accounts.value.some(a => a.id === selectedAccountId.value)) {
+      selectedAccountId.value = 'all'
+      saveOtherPreferences()
+    }
   } catch (error) {
     console.error('Failed to load accounts:', error)
   }
@@ -202,9 +206,9 @@ watch(activeTab, () => {
   fetchAnalytics()
 })
 
-onMounted(() => {
-  fetchAccounts()
-  fetchAnalytics()
+onMounted(async () => {
+  await fetchAccounts()
+  await fetchAnalytics()
 })
 
 // Aggregate data across accounts

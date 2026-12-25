@@ -148,7 +148,7 @@ func (a *App) GetMetaAnalytics(r *fastglue.Request) error {
 	startUnix := startDate.Unix()
 	endUnix := endDate.Unix()
 
-	// Get accounts to query
+	// Get Cloud API accounts to query (WhatsApp Web accounts have no Meta WABA analytics)
 	var accounts []models.WhatsAppAccount
 	if accountID != "" {
 		// Specific account
@@ -156,10 +156,12 @@ func (a *App) GetMetaAnalytics(r *fastglue.Request) error {
 		if err := a.DB.Where("id = ? AND organization_id = ?", accountID, orgID).First(&account).Error; err != nil {
 			return r.SendErrorEnvelope(fasthttp.StatusNotFound, "Account not found", nil, "")
 		}
-		accounts = append(accounts, account)
+		if !account.IsWhatsAppWeb() {
+			accounts = append(accounts, account)
+		}
 	} else {
-		// All accounts for the organization
-		if err := a.DB.Where("organization_id = ?", orgID).Find(&accounts).Error; err != nil {
+		// All Cloud API accounts for the organization
+		if err := a.DB.Where("organization_id = ? AND connection_type <> ?", orgID, models.ConnectionTypeWhatsAppWeb).Find(&accounts).Error; err != nil {
 			a.Log.Error("Failed to fetch accounts", "error", err)
 			return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to fetch accounts", nil, "")
 		}
@@ -396,7 +398,9 @@ func (a *App) ListMetaAccountsForAnalytics(r *fastglue.Request) error {
 	}
 
 	var accounts []models.WhatsAppAccount
-	if err := a.DB.Select("id, name, phone_id").Where("organization_id = ?", orgID).Find(&accounts).Error; err != nil {
+	if err := a.DB.Select("id, name, phone_id").
+		Where("organization_id = ? AND connection_type <> ?", orgID, models.ConnectionTypeWhatsAppWeb).
+		Find(&accounts).Error; err != nil {
 		a.Log.Error("Failed to fetch accounts", "error", err)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to fetch accounts", nil, "")
 	}

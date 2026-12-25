@@ -236,6 +236,12 @@ func (a *App) processIncomingMessageFull(phoneNumberID string, msg IncomingTextM
 		return
 	}
 
+	a.processIncomingMessageWithAccount(account, msg, profileName, nil)
+}
+
+// processIncomingMessageWithAccount processes an inbound message (from Cloud API webhook or WhatsApp Web)
+// against an already-resolved account. If preExtracted is non-nil, its extracted content/media is reused.
+func (a *App) processIncomingMessageWithAccount(account *models.WhatsAppAccount, msg IncomingTextMessage, profileName string, preExtracted *ExtractedMessage) {
 	// Handle reaction messages specially - they update existing messages, not create new ones
 	if msg.Type == "reaction" && msg.Reaction != nil {
 		a.handleIncomingReaction(account, msg.From, msg.Reaction.MessageID, msg.Reaction.Emoji, profileName)
@@ -262,7 +268,12 @@ func (a *App) processIncomingMessageFull(phoneNumberID string, msg IncomingTextM
 	}
 
 	// Get message content - handle text, button replies, list replies, and media
-	extracted := a.extractMessageContent(context.Background(), msg, account)
+	var extracted ExtractedMessage
+	if preExtracted != nil {
+		extracted = *preExtracted
+	} else {
+		extracted = a.extractMessageContent(context.Background(), msg, account)
+	}
 	messageText := extracted.Text
 	messageType := extracted.Type
 	buttonID := extracted.ButtonID
@@ -1229,21 +1240,50 @@ func (a *App) generateAnthropicResponse(settings *models.ChatbotSettings, sessio
 	return "", fmt.Errorf("no text response from Anthropic")
 }
 
+// normalizeGoogleModelAndTokens upgrades retired Gemini model IDs to working
+// equivalents and ensures thinking models have enough token budget to produce
+// a visible reply alongside reasoning tokens.
+func normalizeGoogleModelAndTokens(model string, maxTokens int) (string, int) {
+	m := strings.TrimSpace(model)
+	switch strings.ToLower(m) {
+	case "", "gemini-1.5-flash", "gemini-1.5-flash-latest", "gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite":
+		m = "gemini-3.5-flash-lite"
+	case "gemini-1.5-pro", "gemini-1.5-pro-latest", "gemini-2.5-pro":
+		m = "gemini-pro-latest"
+	}
+
+	effectiveMax := maxTokens
+	if effectiveMax <= 0 {
+		effectiveMax = 500
+	}
+	lower := strings.ToLower(m)
+	if !strings.Contains(lower, "lite") && (strings.HasPrefix(lower, "gemini-3") || strings.Contains(lower, "pro")) {
+		if effectiveMax < 1500 {
+			effectiveMax = 1500
+		}
+	}
+	return m, effectiveMax
+}
+
 // generateGoogleResponse generates a response using Google Gemini API
 func (a *App) generateGoogleResponse(settings *models.ChatbotSettings, session *models.ChatbotSession, userMessage string, contextData string) (string, error) {
+	modelName, maxTokens := normalizeGoogleModelAndTokens(settings.AI.Model, settings.AI.MaxTokens)
 	url := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s",
-		settings.AI.Model, settings.AI.APIKey)
+		modelName, settings.AI.APIKey)
 
 	// Build contents array
 	contents := []map[string]any{}
 
 	// Add conversation history if enabled
+	lastHistoryWasSameUserMsg := false
 	if settings.AI.IncludeHistory && session != nil {
 		history := a.getSessionHistory(session.ID, settings.AI.HistoryLimit)
-		for _, msg := range history {
+		for i, msg := range history {
 			role := "user"
 			if msg.Direction == models.DirectionOutgoing {
 				role = "model"
+			} else if i == len(history)-1 && msg.Message == userMessage {
+				lastHistoryWasSameUserMsg = true
 			}
 			contents = append(contents, map[string]any{
 				"role": role,
@@ -1254,29 +1294,30 @@ func (a *App) generateGoogleResponse(settings *models.ChatbotSettings, session *
 		}
 	}
 
-	// Add current user message
-	contents = append(contents, map[string]any{
-		"role": "user",
-		"parts": []map[string]string{
-			{"text": userMessage},
-		},
-	})
+	// Avoid duplicating the current incoming message when already saved in session history
+	if !lastHistoryWasSameUserMsg {
+		contents = append(contents, map[string]any{
+			"role": "user",
+			"parts": []map[string]string{
+				{"text": userMessage},
+			},
+		})
+	}
 
 	payload := map[string]any{
 		"contents": contents,
 		"generationConfig": map[string]any{
-			"maxOutputTokens": settings.AI.MaxTokens,
+			"maxOutputTokens": maxTokens,
 		},
 	}
 
 	// Build system prompt with context
-	systemPrompt := settings.AI.SystemPrompt
+	systemPrompt := strings.TrimSpace(settings.AI.SystemPrompt)
+	if systemPrompt == "" {
+		systemPrompt = "You are a helpful WhatsApp business assistant. Reply clearly, politely, and concisely in the customer's language."
+	}
 	if contextData != "" {
-		if systemPrompt != "" {
-			systemPrompt = systemPrompt + "\n\n" + contextData
-		} else {
-			systemPrompt = contextData
-		}
+		systemPrompt = systemPrompt + "\n\n" + contextData
 	}
 
 	// Add system instruction if configured

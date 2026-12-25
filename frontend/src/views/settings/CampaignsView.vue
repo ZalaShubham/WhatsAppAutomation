@@ -19,6 +19,7 @@ interface Campaign {
   name: string
   template_name: string
   template_id?: string
+  custom_message?: string
   whatsapp_account?: string
   header_media_id?: string
   header_media_filename?: string
@@ -268,7 +269,7 @@ function getProgressPercentage(campaign: Campaign): number {
           <template #cell-name="{ item: campaign }">
             <RouterLink :to="`/campaigns/${campaign.id}`"><strong>{{ campaign.name }}</strong></RouterLink>
             <small class="text-light block">
-              {{ campaign.template_name || '—' }} · {{ $t('campaigns.recipientsCount', { count: campaign.total_recipients.toLocaleString() }) }}
+              {{ campaign.template_name || (campaign.custom_message ? (campaign.custom_message.length > 48 ? campaign.custom_message.slice(0, 48) + '...' : campaign.custom_message) : $t('campaigns.directMessageBadge', 'Direct message')) }} · {{ $t('campaigns.recipientsCount', { count: campaign.total_recipients.toLocaleString() }) }}
             </small>
           </template>
           <template #cell-status="{ item: campaign }">

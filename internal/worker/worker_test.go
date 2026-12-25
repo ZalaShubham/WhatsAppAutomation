@@ -132,7 +132,7 @@ func createTestCampaignData(t *testing.T, w *Worker) (*models.Organization, *mod
 		OrganizationID:  org.ID,
 		Name:            "Test Campaign " + uniqueID,
 		WhatsAppAccount: accountName,
-		TemplateID:      template.ID,
+		TemplateID:      &template.ID,
 		Status:          models.CampaignStatusProcessing,
 		TotalRecipients: 1,
 		CreatedBy:       user.ID,
@@ -298,7 +298,7 @@ func createMinimalCampaignData(t *testing.T, w *Worker, status models.CampaignSt
 		OrganizationID:  org.ID,
 		Name:            "Test Campaign " + uniqueID,
 		WhatsAppAccount: accountName,
-		TemplateID:      template.ID,
+		TemplateID:      &template.ID,
 		Status:          status,
 		CreatedBy:       user.ID,
 	}

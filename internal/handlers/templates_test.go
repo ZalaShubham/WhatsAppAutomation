@@ -1279,3 +1279,78 @@ func TestApp_Templates_Permissions(t *testing.T) {
 		assert.Equal(t, fasthttp.StatusForbidden, testutil.GetResponseStatusCode(req))
 	})
 }
+
+func TestApp_Templates_WhatsAppWebLocalLifecycle(t *testing.T) {
+	t.Parallel()
+
+	app := newTestApp(t)
+	org := testutil.CreateTestOrganization(t, app.DB)
+	user := testutil.CreateTestUser(t, app.DB, org.ID)
+
+	acct := &models.WhatsAppAccount{
+		BaseModel:      models.BaseModel{ID: uuid.New()},
+		OrganizationID: org.ID,
+		Name:           "waweb-biz",
+		ConnectionType: models.ConnectionTypeWhatsAppWeb,
+		PhoneID:        "waweb:919999999999",
+		BusinessID:     "whatsapp_web",
+		Status:         "active",
+	}
+	require.NoError(t, app.DB.Create(acct).Error)
+
+	// Create -> immediately APPROVED without Meta
+	createReq := testutil.NewJSONRequest(t, map[string]any{
+		"whatsapp_account": acct.Name,
+		"name":             "Promo Offer 1",
+		"language":         "en",
+		"category":         "MARKETING",
+		"header_type":      "TEXT",
+		"header_content":   "Hello {{name}}",
+		"body_content":     "{{name}}, get 20% off today!",
+		"footer_content":   "Offer ends Sunday",
+	})
+	testutil.SetAuthContext(createReq, org.ID, user.ID)
+	require.NoError(t, app.CreateTemplate(createReq))
+	require.Equal(t, fasthttp.StatusOK, testutil.GetResponseStatusCode(createReq))
+
+	var createResp struct {
+		Data handlers.TemplateResponse `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(testutil.GetResponseBody(createReq), &createResp))
+	assert.Equal(t, "promo_offer_1", createResp.Data.Name)
+	assert.Equal(t, string(models.TemplateStatusApproved), createResp.Data.Status)
+	assert.Empty(t, createResp.Data.MetaTemplateID)
+
+	// Update -> stays APPROVED (not reset to DRAFT)
+	updateReq := testutil.NewJSONRequest(t, map[string]any{
+		"display_name":   "Updated Promo",
+		"body_content":   "{{name}}, get 30% off today!",
+		"header_type":    "TEXT",
+		"header_content": "VIP Deal",
+	})
+	testutil.SetAuthContext(updateReq, org.ID, user.ID)
+	testutil.SetPathParam(updateReq, "id", createResp.Data.ID.String())
+	require.NoError(t, app.UpdateTemplate(updateReq))
+	require.Equal(t, fasthttp.StatusOK, testutil.GetResponseStatusCode(updateReq))
+
+	var updateResp struct {
+		Data handlers.TemplateResponse `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(testutil.GetResponseBody(updateReq), &updateResp))
+	assert.Equal(t, string(models.TemplateStatusApproved), updateResp.Data.Status)
+	assert.Equal(t, "{{name}}, get 30% off today!", updateResp.Data.BodyContent)
+
+	// Sync -> returns 200 without hitting Meta
+	syncReq := testutil.NewJSONRequest(t, map[string]any{"whatsapp_account": acct.Name})
+	testutil.SetAuthContext(syncReq, org.ID, user.ID)
+	require.NoError(t, app.SyncTemplates(syncReq))
+	assert.Equal(t, fasthttp.StatusOK, testutil.GetResponseStatusCode(syncReq))
+
+	// Delete -> removes cleanly without Meta call
+	delReq := testutil.NewJSONRequest(t, nil)
+	delReq.RequestCtx.Request.Header.SetMethod(fasthttp.MethodDelete)
+	testutil.SetAuthContext(delReq, org.ID, user.ID)
+	testutil.SetPathParam(delReq, "id", createResp.Data.ID.String())
+	require.NoError(t, app.DeleteTemplate(delReq))
+	assert.Equal(t, fasthttp.StatusOK, testutil.GetResponseStatusCode(delReq))
+}

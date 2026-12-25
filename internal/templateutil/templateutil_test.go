@@ -250,3 +250,46 @@ func TestResolveButtons_URLs(t *testing.T) {
 	assert.Equal(t, "https://x.test/r/ref$1abc", got[2].(map[string]any)["url"], "$ in the value is literal")
 	assert.Equal(t, "https://x.test/o/{{1}}", buttons[1].(map[string]any)["url"], "template buttons are not mutated")
 }
+
+func TestFormatAsPlainText(t *testing.T) {
+	t.Parallel()
+
+	text := FormatAsPlainText(
+		"TEXT",
+		"Special offer for {{name}}",
+		"Hi {{name}}, use code {{code}} today!",
+		"Reply STOP to unsubscribe",
+		nil,
+		map[string]string{"name": "Shubham", "code": "SAVE20"},
+		map[string]string{"0": "deal-9"},
+		[]any{
+			map[string]any{"type": "URL", "text": "Shop Now", "url": "https://shop.test/{{1}}"},
+			map[string]any{"type": "PHONE_NUMBER", "text": "Call Us", "phone_number": "+919999999999"},
+			map[string]any{"type": "QUICK_REPLY", "text": "Interested"},
+		},
+	)
+
+	expected := "*Special offer for Shubham*\n\nHi Shubham, use code SAVE20 today!\n\n_Reply STOP to unsubscribe_\n• Shop Now: https://shop.test/deal-9\n• Call Us: +919999999999\n• Interested"
+	assert.Equal(t, expected, text)
+}
+
+func TestLocalHeaderMediaMime(t *testing.T) {
+	t.Parallel()
+
+	msgType, mime := LocalHeaderMediaMime("IMAGE", "images/abc.png")
+	assert.Equal(t, "image", msgType)
+	assert.Equal(t, "image/png", mime)
+
+	msgType, mime = LocalHeaderMediaMime("VIDEO", "videos/promo.mp4")
+	assert.Equal(t, "video", msgType)
+	assert.Equal(t, "video/mp4", mime)
+
+	msgType, mime = LocalHeaderMediaMime("DOCUMENT", "documents/catalog.pdf")
+	assert.Equal(t, "document", msgType)
+	assert.Equal(t, "application/pdf", mime)
+
+	// Meta handles ("4::...") and external URLs should return empty
+	msgType, mime = LocalHeaderMediaMime("IMAGE", "4::aW1hZ2U=")
+	assert.Empty(t, msgType)
+	assert.Empty(t, mime)
+}

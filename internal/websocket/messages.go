@@ -26,6 +26,9 @@ const (
 	TypeTransferExpired     = "transfer_expired"
 	TypeTransferEscalated   = "transfer_escalated"
 
+	// WhatsApp Web session updates
+	TypeWAWebSessionUpdate = "waweb_session_update"
+
 	// Campaign types
 	TypeCampaignStatsUpdate = "campaign_stats_update"
 

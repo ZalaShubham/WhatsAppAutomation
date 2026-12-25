@@ -155,14 +155,18 @@ func (a *App) SendOutgoingMessage(ctx context.Context, req OutgoingMessageReques
 
 	// 2. Define the send function based on message type
 	sendFn := func(sendCtx context.Context) (string, error) {
-		waAccount := a.toWhatsAppAccount(req.Account)
-		rcpt := whatsapp.Recipient{Phone: req.Contact.PhoneNumber, BSUID: req.Contact.BSUID}
-
 		// Get reply-to message ID if this is a reply
 		var replyToMsgID string
 		if req.ReplyToMessage != nil && req.ReplyToMessage.WhatsAppMessageID != "" {
 			replyToMsgID = req.ReplyToMessage.WhatsAppMessageID
 		}
+
+		if req.Account != nil && req.Account.IsWhatsAppWeb() {
+			return a.sendViaWhatsAppWeb(sendCtx, req, replyToMsgID)
+		}
+
+		waAccount := a.toWhatsAppAccount(req.Account)
+		rcpt := whatsapp.Recipient{Phone: req.Contact.PhoneNumber, BSUID: req.Contact.BSUID}
 
 		switch req.Type {
 		case models.MessageTypeText:
@@ -430,6 +434,10 @@ func (a *App) finalizeMessageSend(msg *models.Message, req OutgoingMessageReques
 		"status":               models.MessageStatusSent,
 		"whats_app_message_id": wamid,
 	})
+	if req.Contact != nil && req.Account != nil && req.Account.Name != "" && req.Contact.WhatsAppAccount != req.Account.Name {
+		a.DB.Model(&models.Contact{}).Where("id = ?", req.Contact.ID).Update("whats_app_account", req.Account.Name)
+		req.Contact.WhatsAppAccount = req.Account.Name
+	}
 	a.Log.Info("Message sent", "message_id", msg.ID, "wa_message_id", wamid, "type", msg.MessageType)
 
 	// Dispatch webhook for successful send
@@ -877,8 +885,8 @@ func (a *App) SendTemplateMessage(r *fastglue.Request) error {
 			headerMimeType = headerFileMimeType
 		}
 
-		// Upload to WhatsApp if we have raw data (options 2 & 3)
-		if len(headerMediaData) > 0 {
+		// Upload to Meta WhatsApp Cloud API if we have raw data (options 2 & 3)
+		if len(headerMediaData) > 0 && !account.IsWhatsAppWeb() {
 			waAcct := a.toWhatsAppAccount(account)
 			mediaID, err := a.WhatsApp.UploadMedia(context.Background(), waAcct, headerMediaData, headerMimeType, "header")
 			if err != nil {
@@ -889,7 +897,7 @@ func (a *App) SendTemplateMessage(r *fastglue.Request) error {
 		}
 	}
 
-	// Save header media locally so it can be served for chat preview
+	// Save header media locally so it can be served for chat preview (and WhatsApp Web send)
 	var headerLocalPath string
 	if len(headerMediaData) > 0 {
 		localPath, err := a.saveMediaLocally(headerMediaData, headerMimeType, "header")
@@ -898,6 +906,14 @@ func (a *App) SendTemplateMessage(r *fastglue.Request) error {
 			// Non-fatal — message will still send, just won't show preview
 		} else {
 			headerLocalPath = localPath
+		}
+	}
+	if headerLocalPath == "" && account.IsWhatsAppWeb() {
+		if _, inferredMime := templateutil.LocalHeaderMediaMime(template.HeaderType, template.HeaderContent); inferredMime != "" {
+			headerLocalPath = template.HeaderContent
+			if headerMimeType == "" {
+				headerMimeType = inferredMime
+			}
 		}
 	}
 

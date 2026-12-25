@@ -23,7 +23,7 @@ func createTestCampaign(t *testing.T, app *handlers.App, orgID, templateID, user
 		OrganizationID:  orgID,
 		Name:            "Test Campaign " + uuid.New().String()[:8],
 		WhatsAppAccount: whatsappAccount,
-		TemplateID:      templateID,
+		TemplateID:      &templateID,
 		Status:          status,
 		CreatedBy:       userID,
 	}
@@ -150,7 +150,8 @@ func TestApp_CreateCampaign_Success(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Test Campaign", resp.Data.Name)
 	assert.Equal(t, models.CampaignStatusDraft, resp.Data.Status)
-	assert.Equal(t, template.ID, resp.Data.TemplateID)
+	require.NotNil(t, resp.Data.TemplateID)
+	assert.Equal(t, template.ID, *resp.Data.TemplateID)
 }
 
 func TestApp_CreateCampaign_WithScheduledAt(t *testing.T) {

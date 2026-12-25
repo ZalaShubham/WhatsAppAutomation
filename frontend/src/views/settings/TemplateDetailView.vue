@@ -33,6 +33,8 @@ interface WhatsAppAccount {
   id: string
   name: string
   phone_id: string
+  connection_type?: string
+  is_default_outgoing?: boolean
 }
 
 interface Template {
@@ -73,6 +75,13 @@ const headerTooManyVariablesHint = 'Meta allows at most one variable in a TEXT h
 const templateId = computed(() => route.params.id as string)
 const isNew = computed(() => templateId.value === 'new')
 const isAuthentication = computed(() => form.value.category === 'AUTHENTICATION')
+const selectedAccountObj = computed(() =>
+  accounts.value.find(a => a.name === form.value.whatsapp_account)
+)
+const isWhatsAppWebAccount = computed(() =>
+  selectedAccountObj.value?.connection_type === 'whatsapp_web' ||
+  (selectedAccountObj.value?.phone_id || '').startsWith('waweb:')
+)
 
 // OTP type for auth templates — derived from the buttons array
 const authOtpType = computed(() => {
@@ -385,6 +394,12 @@ async function loadAccounts() {
   try {
     const response = await api.get('/accounts')
     accounts.value = (response.data as any).data?.accounts || []
+    if (isNew.value && !form.value.whatsapp_account && accounts.value.length > 0) {
+      const preferred = accounts.value.find(a => a.is_default_outgoing) || accounts.value[0]
+      if (preferred) {
+        form.value.whatsapp_account = preferred.name
+      }
+    }
   } catch (err) {
     console.error('Failed to load accounts:', err)
   }
@@ -462,14 +477,14 @@ async function save() {
   }
   if (!isAuthentication.value) {
     if (hasMixedVariables.value) {
-      toast.error(t('templates.mixedVariables', 'Cannot mix positional ({{1}}, {{2}}) and named ({{name}}) variables. Use one type only.'))
+      toast.error(t('templates.mixedVariables', 'Cannot mix positional and named variables. Use one type only.'))
       return
     }
     if (hasDuplicateVariables.value) {
       toast.error(t('templates.duplicateVariables', 'Duplicate variables found. Each variable should appear only once.'))
       return
     }
-    if (hasVariableAtEdge.value) {
+    if (!isWhatsAppWebAccount.value && hasVariableAtEdge.value) {
       toast.error(t('templates.variableAtEdge', 'Variables cannot be at the very start or end of the template body.'))
       return
     }
@@ -524,11 +539,14 @@ async function save() {
       await loadTemplate()
       auditRefreshKey.value++
     }
-  } catch {
+  } catch (err) {
     toast.error(
-      isNew.value
-        ? t('templates.createFailed', 'Failed to create template')
-        : t('templates.updateFailed', 'Failed to update template')
+      getErrorMessage(
+        err,
+        isNew.value
+          ? t('templates.createFailed', 'Failed to create template')
+          : t('templates.updateFailed', 'Failed to update template')
+      )
     )
   } finally {
     isSaving.value = false
@@ -589,6 +607,7 @@ async function deleteTemplate() {
 const canPublish = computed(() => {
   if (!template.value || isNew.value) return false
   const status = template.value.status?.toUpperCase()
+  if (isWhatsAppWebAccount.value && status === 'APPROVED') return false
   return status === 'DRAFT' || status === 'REJECTED'
 })
 
@@ -639,7 +658,7 @@ onMounted(async () => {
   await Promise.all([loadAccounts(), loadFlows()])
   if (isNew.value) {
     isLoading.value = false
-    hasChanges.value = false
+    nextTick(() => { hasChanges.value = false })
   } else {
     await loadTemplate()
   }
@@ -702,8 +721,12 @@ onMounted(async () => {
           </span>
         </summary>
         <div class="vstack gap-4 mt-4">
-          <!-- Edit limits info for approved templates -->
-          <div v-if="template?.status?.toUpperCase() === 'APPROVED'" role="alert" class="hstack gap-2">
+          <div v-if="isWhatsAppWebAccount" role="alert" class="hstack gap-2">
+            <Info :size="14" />
+            <span>{{ $t('templates.whatsappWebInfo', 'WhatsApp Web templates are stored locally as Approved and can be sent immediately without Meta review.') }}</span>
+          </div>
+          <!-- Edit limits info for approved Meta templates -->
+          <div v-else-if="template?.status?.toUpperCase() === 'APPROVED'" role="alert" class="hstack gap-2">
             <Info :size="14" />
             <span>{{ $t('templates.editLimitsInfo', 'Approved templates can be edited up to 10 times in 30 days (1 edit per 24 hours). Editing triggers a new review which may take up to 24 hours. Name, language, and category cannot be changed.') }}</span>
           </div>
@@ -787,7 +810,7 @@ onMounted(async () => {
               <Check :size="14" />
               <span>{{ $t('templates.mediaUploadedSuccess', 'Media uploaded') }}</span>
             </div>
-            <small class="truncate"><code>Handle: {{ headerMediaHandle.substring(0, 40) }}...</code></small>
+            <small class="truncate"><code>{{ isWhatsAppWebAccount ? headerMediaHandle : `Handle: ${headerMediaHandle.substring(0, 40)}...` }}</code></small>
           </div>
           <small class="text-light">
             <span v-if="form.header_type === 'IMAGE'">JPEG or PNG, max 5MB</span>
@@ -923,11 +946,11 @@ onMounted(async () => {
             v-model="form.body_content"
             rows="6"
             :disabled="!canWrite || !isEditable"
-            :aria-invalid="hasMixedVariables || hasDuplicateVariables || hasVariableAtEdge ? 'true' : undefined"
+            :aria-invalid="hasMixedVariables || hasDuplicateVariables || (!isWhatsAppWebAccount && hasVariableAtEdge) ? 'true' : undefined"
           />
           <div v-if="hasMixedVariables" class="error" role="status" v-text="mixedVariablesHint" />
           <div v-else-if="hasDuplicateVariables" class="error" role="status" v-text="duplicateVariablesHint" />
-          <div v-else-if="hasVariableAtEdge" class="error" role="status" v-text="variablePositionHint" />
+          <div v-else-if="!isWhatsAppWebAccount && hasVariableAtEdge" class="error" role="status" v-text="variablePositionHint" />
           <small v-else data-hint v-text="bodyHint" />
         </label>
 

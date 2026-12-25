@@ -16,8 +16,10 @@ import {
   Phone,
   Facebook,
   Smartphone,
-  Network
+  Network,
+  Grid3X3
 } from '@/lib/icons'
+import WhatsAppWebPairModal from '@/components/settings/WhatsAppWebPairModal.vue'
 
 declare global {
   interface Window {
@@ -32,6 +34,10 @@ const authStore = useAuthStore()
 interface WhatsAppAccount {
   id: string
   name: string
+  connection_type?: string
+  device_jid?: string
+  phone_number?: string
+  waweb_status?: string
   app_id: string
   phone_id: string
   business_id: string
@@ -56,8 +62,32 @@ const whatsappConfig = ref<{ app_id: string; config_id: string; api_version: str
 const isFBSDKLoaded = ref(false)
 const isConnectingFB = ref(false)
 const showOnboardingDialog = ref(false)
+const showWAWebModal = ref(false)
+const pairingAccount = ref<WhatsAppAccount | null>(null)
 
-const hasEmbeddedSignup = computed(() => !!(whatsappConfig.value?.app_id && whatsappConfig.value?.config_id))
+function openWAWebModal(acc?: WhatsAppAccount) {
+  pairingAccount.value = acc || null
+  showWAWebModal.value = true
+}
+
+function handleWAWebLinked() {
+  fetchAccounts()
+}
+
+function accountStatusText(account: WhatsAppAccount): string {
+  if (account.connection_type === 'whatsapp_web' && account.waweb_status) {
+    return humanize(account.waweb_status)
+  }
+  return humanize(account.status)
+}
+
+function accountStatusValue(account: WhatsAppAccount): string {
+  if (account.connection_type === 'whatsapp_web' && account.waweb_status) {
+    return account.waweb_status === 'connected' ? 'active' : account.waweb_status
+  }
+  return account.status
+}
+
 const canWrite = computed(() => authStore.hasPermission('accounts', 'write'))
 const canDelete = computed(() => authStore.hasPermission('accounts', 'delete'))
 const breadcrumbs = computed(() => [{ label: t('nav.settings'), href: '/settings' }, { label: t('settings.accounts') }])
@@ -270,8 +300,13 @@ async function confirmDelete() {
             <Facebook v-if="!isConnectingFB" :size="16" />
             {{ $t('accounts.connectFacebook') }}
           </button>
-          <!-- Facebook signup is the main action when configured; otherwise manual add is. -->
-          <RouterLink to="/settings/accounts/new" class="button small" :class="{ outline: hasEmbeddedSignup }">
+          <!-- Primary direct user link via QR or Phone number -->
+          <button type="button" class="small" @click="openWAWebModal()">
+            <Grid3X3 :size="16" />
+            {{ $t('accounts.linkViaQrOrPhone', 'Link via QR / Phone') }}
+          </button>
+          <!-- Manual / Cloud API setup remains available for official WABA credentials. -->
+          <RouterLink to="/settings/accounts/new" class="button small outline">
             <Plus :size="16" />
             {{ $t('accounts.addAccount') }}
           </RouterLink>
@@ -313,6 +348,10 @@ async function confirmDelete() {
                 <Facebook v-if="!isConnectingFB" :size="16" />
                 {{ $t('accounts.connectFacebook') }}
               </button>
+              <button type="button" @click="openWAWebModal()">
+                <Grid3X3 :size="16" />
+                {{ $t('accounts.linkViaQrOrPhone', 'Link via QR / Phone') }}
+              </button>
               <RouterLink to="/settings/accounts/new" class="button outline">
                 <Plus :size="16" />
                 {{ $t('accounts.addAccount') }}
@@ -320,13 +359,28 @@ async function confirmDelete() {
             </div>
           </template>
           <template #cell-account="{ item: account }">
-            <RouterLink :to="`/settings/accounts/${account.id}`"><strong class="truncate">{{ account.name }}</strong></RouterLink>
+            <div class="hstack gap-2 items-center">
+              <RouterLink :to="`/settings/accounts/${account.id}`"><strong class="truncate">{{ account.name }}</strong></RouterLink>
+              <span class="badge" data-label>
+                {{
+                  account.connection_type === 'whatsapp_web'
+                    ? $t('accounts.providerWhatsAppWeb', 'WhatsApp Web')
+                    : $t('accounts.providerCloudApi', 'Cloud API')
+                }}
+              </span>
+            </div>
             <small class="text-light block">
-              <span v-if="account.app_id">{{ $t('accounts.appId') }} <code>{{ account.app_id }}</code> · </span>{{ $t('accounts.apiVersion') }} {{ account.api_version }}
+              <template v-if="account.connection_type === 'whatsapp_web'">
+                {{ account.phone_number ? `+${account.phone_number}` : $t('accounts.notLinked', 'Not linked') }}
+              </template>
+              <template v-else>
+                <span v-if="account.app_id">{{ $t('accounts.appId') }} <code>{{ account.app_id }}</code> · </span>{{ $t('accounts.apiVersion') }} {{ account.api_version }}
+              </template>
             </small>
           </template>
           <template #cell-phone_id="{ item: account }">
-            <code>{{ account.phone_id }}</code>
+            <code v-if="account.connection_type === 'whatsapp_web'">{{ account.phone_number || account.phone_id }}</code>
+            <code v-else>{{ account.phone_id }}</code>
           </template>
           <template #cell-defaults="{ item: account }">
             <div v-if="account.is_default_incoming || account.is_default_outgoing" class="hstack gap-1 flex-wrap">
@@ -336,13 +390,22 @@ async function confirmDelete() {
             <span v-else class="text-light">—</span>
           </template>
           <template #cell-status="{ item: account }">
-            <span class="badge" :data-status="statusTone(account.status)">{{ humanize(account.status) }}</span>
+            <span class="badge" :data-status="statusTone(accountStatusValue(account))">{{ accountStatusText(account) }}</span>
           </template>
           <template #cell-created="{ item: account }">
             <span class="text-light">{{ formatDate(account.created_at) }}</span>
           </template>
           <template #cell-actions="{ item: account }">
             <div class="hstack items-center justify-end gap-1 flex-nowrap">
+              <button
+                v-if="canWrite && account.connection_type === 'whatsapp_web' && account.waweb_status !== 'connected'"
+                type="button"
+                class="outline small"
+                @click="openWAWebModal(account)"
+              >
+                <Grid3X3 :size="14" />
+                {{ $t('accounts.relinkDevice', 'Link Device') }}
+              </button>
               <RouterLink :to="`/settings/accounts/${account.id}`" class="button outline small">{{ $t('common.edit') }}</RouterLink>
               <RowMenu v-if="canDelete">
                 <button type="button" role="menuitem" class="ghost" data-variant="danger" @click="openDeleteDialog(account)">
@@ -365,6 +428,13 @@ async function confirmDelete() {
     />
 
     <!-- Onboarding Method Selection Dialog -->
+    <WhatsAppWebPairModal
+      v-model:open="showWAWebModal"
+      :account-id="pairingAccount?.id"
+      :initial-name="pairingAccount?.name"
+      @linked="handleWAWebLinked"
+    />
+
     <Modal
       v-model:open="showOnboardingDialog"
       :title="$t('accounts.connectTitle')"

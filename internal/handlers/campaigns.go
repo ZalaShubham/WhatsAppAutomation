@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -22,11 +23,13 @@ import (
 
 // CampaignRequest represents campaign create/update request
 type CampaignRequest struct {
-	Name            string     `json:"name" validate:"required"`
-	WhatsAppAccount string     `json:"whatsapp_account" validate:"required"`
-	TemplateID      string     `json:"template_id" validate:"required"`
-	HeaderMediaID   string     `json:"header_media_id"`
-	ScheduledAt     *time.Time `json:"scheduled_at"`
+	Name             string     `json:"name" validate:"required"`
+	WhatsAppAccount  string     `json:"whatsapp_account" validate:"required"`
+	TemplateID       string     `json:"template_id"`
+	CustomMessage    string     `json:"custom_message"`
+	SendDelaySeconds int        `json:"send_delay_seconds"`
+	HeaderMediaID    string     `json:"header_media_id"`
+	ScheduledAt      *time.Time `json:"scheduled_at"`
 }
 
 // CampaignResponse represents campaign in API responses
@@ -34,8 +37,10 @@ type CampaignResponse struct {
 	ID                  uuid.UUID             `json:"id"`
 	Name                string                `json:"name"`
 	WhatsAppAccount     string                `json:"whatsapp_account"`
-	TemplateID          uuid.UUID             `json:"template_id"`
+	TemplateID          *uuid.UUID            `json:"template_id,omitempty"`
 	TemplateName        string                `json:"template_name,omitempty"`
+	CustomMessage       string                `json:"custom_message,omitempty"`
+	SendDelaySeconds    int                   `json:"send_delay_seconds"`
 	HeaderMediaID       string                `json:"header_media_id,omitempty"`
 	HeaderMediaFilename string                `json:"header_media_filename,omitempty"`
 	HeaderMediaMimeType string                `json:"header_media_mime_type,omitempty"`
@@ -52,6 +57,41 @@ type CampaignResponse struct {
 	UpdatedByName       string                `json:"updated_by_name,omitempty"`
 	CreatedAt           time.Time             `json:"created_at"`
 	UpdatedAt           time.Time             `json:"updated_at"`
+}
+
+func campaignToResponse(c models.BulkMessageCampaign) CampaignResponse {
+	resp := CampaignResponse{
+		ID:                  c.ID,
+		Name:                c.Name,
+		WhatsAppAccount:     c.WhatsAppAccount,
+		TemplateID:          c.TemplateID,
+		CustomMessage:       c.CustomMessage,
+		SendDelaySeconds:    c.SendDelaySeconds,
+		HeaderMediaID:       c.HeaderMediaID,
+		HeaderMediaFilename: c.HeaderMediaFilename,
+		HeaderMediaMimeType: c.HeaderMediaMimeType,
+		Status:              c.Status,
+		TotalRecipients:     c.TotalRecipients,
+		SentCount:           c.SentCount,
+		DeliveredCount:      c.DeliveredCount,
+		ReadCount:           c.ReadCount,
+		FailedCount:         c.FailedCount,
+		ScheduledAt:         c.ScheduledAt,
+		StartedAt:           c.StartedAt,
+		CompletedAt:         c.CompletedAt,
+		CreatedAt:           c.CreatedAt,
+		UpdatedAt:           c.UpdatedAt,
+	}
+	if c.Template != nil {
+		resp.TemplateName = c.Template.Name
+	}
+	if c.Creator != nil {
+		resp.CreatedByName = c.Creator.FullName
+	}
+	if c.UpdatedBy != nil {
+		resp.UpdatedByName = c.UpdatedBy.FullName
+	}
+	return resp
 }
 
 // RecipientRequest represents recipient import request
@@ -114,29 +154,7 @@ func (a *App) ListCampaigns(r *fastglue.Request) error {
 	// Convert to response format
 	response := make([]CampaignResponse, len(campaigns))
 	for i, c := range campaigns {
-		response[i] = CampaignResponse{
-			ID:                  c.ID,
-			Name:                c.Name,
-			WhatsAppAccount:     c.WhatsAppAccount,
-			TemplateID:          c.TemplateID,
-			HeaderMediaID:       c.HeaderMediaID,
-			HeaderMediaFilename: c.HeaderMediaFilename,
-			HeaderMediaMimeType: c.HeaderMediaMimeType,
-			Status:              c.Status,
-			TotalRecipients:     c.TotalRecipients,
-			SentCount:           c.SentCount,
-			DeliveredCount:      c.DeliveredCount,
-			ReadCount:           c.ReadCount,
-			FailedCount:         c.FailedCount,
-			ScheduledAt:         c.ScheduledAt,
-			StartedAt:           c.StartedAt,
-			CompletedAt:         c.CompletedAt,
-			CreatedAt:           c.CreatedAt,
-			UpdatedAt:           c.UpdatedAt,
-		}
-		if c.Template != nil {
-			response[i].TemplateName = c.Template.Name
-		}
+		response[i] = campaignToResponse(c)
 	}
 
 	return r.SendEnvelope(listEnvelope("campaigns", response, total, pg))
@@ -154,63 +172,59 @@ func (a *App) CreateCampaign(r *fastglue.Request) error {
 		return nil
 	}
 
-	// Validate template exists
-	templateID, err := uuid.Parse(req.TemplateID)
-	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Invalid template ID", nil, "")
-	}
-
-	template, err := findByIDAndOrg[models.Template](a.DB, r, templateID, orgID, "Template")
-	if err != nil {
-		return nil
-	}
-
 	// Validate WhatsApp account exists
-	if _, err := a.resolveWhatsAppAccount(orgID, req.WhatsAppAccount); err != nil {
+	account, err := a.resolveWhatsAppAccount(orgID, req.WhatsAppAccount)
+	if err != nil {
 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "WhatsApp account not found", nil, "")
 	}
 
+	var templateIDPtr *uuid.UUID
+	var template *models.Template
+	if strings.TrimSpace(req.TemplateID) != "" {
+		parsedTplID, err := uuid.Parse(req.TemplateID)
+		if err != nil {
+			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Invalid template ID", nil, "")
+		}
+		template, err = findByIDAndOrg[models.Template](a.DB, r, parsedTplID, orgID, "Template")
+		if err != nil {
+			return nil
+		}
+		templateIDPtr = &parsedTplID
+	} else if !account.IsWhatsAppWeb() {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Invalid template ID", nil, "")
+	}
+
+	sendDelay := req.SendDelaySeconds
+	if sendDelay <= 0 {
+		sendDelay = 3
+	}
+
 	campaign := models.BulkMessageCampaign{
-		OrganizationID:  orgID,
-		WhatsAppAccount: req.WhatsAppAccount,
-		Name:            req.Name,
-		TemplateID:      templateID,
-		HeaderMediaID:   req.HeaderMediaID,
-		Status:          models.CampaignStatusDraft,
-		ScheduledAt:     req.ScheduledAt,
-		CreatedBy:       userID,
-		UpdatedByID:     &userID,
+		OrganizationID:   orgID,
+		WhatsAppAccount:  account.Name,
+		Name:             req.Name,
+		TemplateID:       templateIDPtr,
+		CustomMessage:    req.CustomMessage,
+		SendDelaySeconds: sendDelay,
+		HeaderMediaID:    req.HeaderMediaID,
+		Status:           models.CampaignStatusDraft,
+		ScheduledAt:      req.ScheduledAt,
+		CreatedBy:        userID,
+		UpdatedByID:      &userID,
 	}
 
 	if err := a.DB.Create(&campaign).Error; err != nil {
 		a.Log.Error("Failed to create campaign", "error", err)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create campaign", nil, "")
 	}
+	campaign.Template = template
 
 	a.logAudit(orgID, userID,
 		"campaign", campaign.ID, models.AuditActionCreated, nil, &campaign)
 
 	a.Log.Info("Campaign created", "campaign_id", campaign.ID, "name", campaign.Name)
 
-	return r.SendEnvelope(CampaignResponse{
-		ID:                  campaign.ID,
-		Name:                campaign.Name,
-		WhatsAppAccount:     campaign.WhatsAppAccount,
-		TemplateID:          campaign.TemplateID,
-		TemplateName:        template.Name,
-		HeaderMediaID:       campaign.HeaderMediaID,
-		HeaderMediaFilename: campaign.HeaderMediaFilename,
-		HeaderMediaMimeType: campaign.HeaderMediaMimeType,
-		Status:              campaign.Status,
-		TotalRecipients:     campaign.TotalRecipients,
-		SentCount:           campaign.SentCount,
-		DeliveredCount:      campaign.DeliveredCount,
-		ReadCount:           campaign.ReadCount,
-		FailedCount:         campaign.FailedCount,
-		ScheduledAt:         campaign.ScheduledAt,
-		CreatedAt:           campaign.CreatedAt,
-		UpdatedAt:           campaign.UpdatedAt,
-	})
+	return r.SendEnvelope(campaignToResponse(campaign))
 }
 
 // GetCampaign implements getting a single campaign
@@ -234,37 +248,7 @@ func (a *App) GetCampaign(r *fastglue.Request) error {
 		return r.SendErrorEnvelope(fasthttp.StatusNotFound, "Campaign not found", nil, "")
 	}
 
-	response := CampaignResponse{
-		ID:                  campaign.ID,
-		Name:                campaign.Name,
-		WhatsAppAccount:     campaign.WhatsAppAccount,
-		TemplateID:          campaign.TemplateID,
-		HeaderMediaID:       campaign.HeaderMediaID,
-		HeaderMediaFilename: campaign.HeaderMediaFilename,
-		HeaderMediaMimeType: campaign.HeaderMediaMimeType,
-		Status:              campaign.Status,
-		TotalRecipients:     campaign.TotalRecipients,
-		SentCount:           campaign.SentCount,
-		DeliveredCount:      campaign.DeliveredCount,
-		ReadCount:           campaign.ReadCount,
-		FailedCount:         campaign.FailedCount,
-		ScheduledAt:         campaign.ScheduledAt,
-		StartedAt:           campaign.StartedAt,
-		CompletedAt:         campaign.CompletedAt,
-		CreatedAt:           campaign.CreatedAt,
-		UpdatedAt:           campaign.UpdatedAt,
-	}
-	if campaign.Template != nil {
-		response.TemplateName = campaign.Template.Name
-	}
-	if campaign.Creator != nil {
-		response.CreatedByName = campaign.Creator.FullName
-	}
-	if campaign.UpdatedBy != nil {
-		response.UpdatedByName = campaign.UpdatedBy.FullName
-	}
-
-	return r.SendEnvelope(response)
+	return r.SendEnvelope(campaignToResponse(campaign))
 }
 
 // UpdateCampaign implements campaign update
@@ -298,9 +282,19 @@ func (a *App) UpdateCampaign(r *fastglue.Request) error {
 
 	// Update fields
 	updates := map[string]any{
-		"name":          req.Name,
-		"scheduled_at":  req.ScheduledAt,
-		"updated_by_id": userID,
+		"name":           req.Name,
+		"custom_message": req.CustomMessage,
+		"scheduled_at":   req.ScheduledAt,
+		"updated_by_id":  userID,
+	}
+	if req.SendDelaySeconds > 0 {
+		updates["send_delay_seconds"] = req.SendDelaySeconds
+	}
+
+	targetAccountName := campaign.WhatsAppAccount
+	if req.WhatsAppAccount != "" {
+		targetAccountName = req.WhatsAppAccount
+		updates["whats_app_account"] = req.WhatsAppAccount
 	}
 
 	if req.TemplateID != "" {
@@ -309,10 +303,8 @@ func (a *App) UpdateCampaign(r *fastglue.Request) error {
 			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Invalid template ID", nil, "")
 		}
 		updates["template_id"] = templateID
-	}
-
-	if req.WhatsAppAccount != "" {
-		updates["whats_app_account"] = req.WhatsAppAccount
+	} else if acct, acctErr := a.resolveWhatsAppAccount(orgID, targetAccountName); acctErr == nil && acct.IsWhatsAppWeb() {
+		updates["template_id"] = nil
 	}
 
 	if err := a.DB.Model(campaign).Updates(updates).Error; err != nil {
@@ -326,35 +318,7 @@ func (a *App) UpdateCampaign(r *fastglue.Request) error {
 	a.logAudit(orgID, userID,
 		"campaign", campaign.ID, models.AuditActionUpdated, &oldCampaign, campaign)
 
-	response := CampaignResponse{
-		ID:                  campaign.ID,
-		Name:                campaign.Name,
-		WhatsAppAccount:     campaign.WhatsAppAccount,
-		TemplateID:          campaign.TemplateID,
-		HeaderMediaID:       campaign.HeaderMediaID,
-		HeaderMediaFilename: campaign.HeaderMediaFilename,
-		HeaderMediaMimeType: campaign.HeaderMediaMimeType,
-		Status:              campaign.Status,
-		TotalRecipients:     campaign.TotalRecipients,
-		SentCount:           campaign.SentCount,
-		DeliveredCount:      campaign.DeliveredCount,
-		ReadCount:           campaign.ReadCount,
-		FailedCount:         campaign.FailedCount,
-		ScheduledAt:         campaign.ScheduledAt,
-		CreatedAt:           campaign.CreatedAt,
-		UpdatedAt:           campaign.UpdatedAt,
-	}
-	if campaign.Template != nil {
-		response.TemplateName = campaign.Template.Name
-	}
-	if campaign.Creator != nil {
-		response.CreatedByName = campaign.Creator.FullName
-	}
-	if campaign.UpdatedBy != nil {
-		response.UpdatedByName = campaign.UpdatedBy.FullName
-	}
-
-	return r.SendEnvelope(response)
+	return r.SendEnvelope(campaignToResponse(*campaign))
 }
 
 // DeleteCampaign implements campaign deletion
@@ -434,11 +398,19 @@ func (a *App) StartCampaign(r *fastglue.Request) error {
 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Campaign has no pending recipients", nil, "")
 	}
 
-	// Validate template still exists
-	if campaign.TemplateID != uuid.Nil {
+	// Validate template still exists (or direct message for WhatsApp Web)
+	if campaign.TemplateID != nil && *campaign.TemplateID != uuid.Nil {
 		var template models.Template
-		if err := a.DB.Where("id = ? AND organization_id = ?", campaign.TemplateID, orgID).First(&template).Error; err != nil {
+		if err := a.DB.Where("id = ? AND organization_id = ?", *campaign.TemplateID, orgID).First(&template).Error; err != nil {
 			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Campaign template no longer exists", nil, "")
+		}
+	} else {
+		account, acctErr := a.resolveWhatsAppAccount(orgID, campaign.WhatsAppAccount)
+		if acctErr != nil || !account.IsWhatsAppWeb() {
+			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Campaign template is required for Cloud API accounts", nil, "")
+		}
+		if strings.TrimSpace(campaign.CustomMessage) == "" && campaign.HeaderMediaLocalPath == "" {
+			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Enter a marketing message or attach media before starting", nil, "")
 		}
 	}
 
@@ -668,6 +640,83 @@ func (a *App) ImportRecipients(r *fastglue.Request) error {
 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Recipients are required", nil, "")
 	}
 
+	return a.importRecipientRows(r, id, orgID, userID, req.Recipients)
+}
+
+// ImportRecipientsFromContacts adds matching non-opted-out contacts (by IDs, tags, or all) into a draft campaign.
+func (a *App) ImportRecipientsFromContacts(r *fastglue.Request) error {
+	orgID, userID, err := a.requireAuth(r, models.ResourceCampaigns, models.ActionWrite)
+	if err != nil {
+		return nil
+	}
+
+	id, err := parsePathUUID(r, "id", "campaign")
+	if err != nil {
+		return nil
+	}
+
+	var req struct {
+		ContactIDs []string `json:"contact_ids"`
+		Tags       []string `json:"tags"`
+		All        bool     `json:"all"`
+	}
+	if err := a.decodeRequest(r, &req); err != nil {
+		return nil
+	}
+	if !req.All && len(req.ContactIDs) == 0 && len(req.Tags) == 0 {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Select all contacts, tags, or specific contacts", nil, "")
+	}
+
+	query := a.ScopeToOrg(a.DB, userID, orgID).Where("marketing_opt_out = ?", false)
+	if !req.All {
+		if len(req.ContactIDs) > 0 {
+			query = query.Where("id IN ?", req.ContactIDs)
+		} else if len(req.Tags) > 0 {
+			conditions := make([]string, 0, len(req.Tags))
+			args := make([]any, 0, len(req.Tags))
+			for _, tag := range req.Tags {
+				tag = strings.TrimSpace(tag)
+				if tag == "" {
+					continue
+				}
+				tagJSON, _ := json.Marshal([]string{tag})
+				conditions = append(conditions, "tags @> ?::jsonb")
+				args = append(args, string(tagJSON))
+			}
+			if len(conditions) == 0 {
+				return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "At least one tag is required", nil, "")
+			}
+			query = query.Where("("+strings.Join(conditions, " OR ")+")", args...)
+		}
+	}
+
+	var contacts []models.Contact
+	if err := query.Order("last_message_at DESC NULLS LAST, created_at DESC").Limit(5000).Find(&contacts).Error; err != nil {
+		a.Log.Error("Failed to query contacts for campaign import", "error", err)
+		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to load contacts", nil, "")
+	}
+	if len(contacts) == 0 {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "No eligible contacts found matching selection", nil, "")
+	}
+
+	rows := make([]RecipientRequest, 0, len(contacts))
+	for _, c := range contacts {
+		if strings.TrimSpace(c.PhoneNumber) == "" {
+			continue
+		}
+		rows = append(rows, RecipientRequest{
+			PhoneNumber:   c.PhoneNumber,
+			RecipientName: c.ProfileName,
+		})
+	}
+	if len(rows) == 0 {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "No contacts with valid phone numbers found", nil, "")
+	}
+
+	return a.importRecipientRows(r, id, orgID, userID, rows)
+}
+
+func (a *App) importRecipientRows(r *fastglue.Request, id, orgID, userID uuid.UUID, rawRecipients []RecipientRequest) error {
 	tx := a.DB.Begin()
 	if tx.Error != nil {
 		a.Log.Error("Failed to add recipients", "error", tx.Error)
@@ -692,14 +741,17 @@ func (a *App) ImportRecipients(r *fastglue.Request) error {
 	phoneKey := func(phone string) string {
 		return strings.TrimPrefix(strings.Join(strings.Fields(phone), ""), "+")
 	}
-	seen := make(map[string]struct{}, len(existingPhones)+len(req.Recipients))
+	seen := make(map[string]struct{}, len(existingPhones)+len(rawRecipients))
 	for _, phone := range existingPhones {
 		seen[phoneKey(phone)] = struct{}{}
 	}
 
-	recipients := make([]models.BulkMessageRecipient, 0, len(req.Recipients))
-	for _, rec := range req.Recipients {
+	recipients := make([]models.BulkMessageRecipient, 0, len(rawRecipients))
+	for _, rec := range rawRecipients {
 		phone := phoneKey(rec.PhoneNumber)
+		if phone == "" {
+			continue
+		}
 		if _, exists := seen[phone]; exists {
 			continue
 		}
@@ -749,7 +801,7 @@ func (a *App) ImportRecipients(r *fastglue.Request) error {
 	return r.SendEnvelope(map[string]any{
 		"message":          "Recipients added successfully",
 		"added_count":      len(recipients),
-		"skipped_count":    len(req.Recipients) - len(recipients),
+		"skipped_count":    len(rawRecipients) - len(recipients),
 		"total_recipients": totalCount,
 	})
 }
@@ -874,15 +926,17 @@ func (a *App) UploadCampaignMedia(r *fastglue.Request) error {
 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Can only upload media for draft campaigns", nil, "")
 	}
 
-	// Verify template has media header
-	if campaign.Template == nil || campaign.Template.HeaderType == "" || campaign.Template.HeaderType == "TEXT" {
-		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Template does not have a media header", nil, "")
-	}
-
 	// Get WhatsApp account
 	account, err := a.resolveWhatsAppAccount(orgID, campaign.WhatsAppAccount)
 	if err != nil {
 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "WhatsApp account not found", nil, "")
+	}
+
+	// Verify template has media header for Cloud API campaigns
+	if !account.IsWhatsAppWeb() {
+		if campaign.Template == nil || campaign.Template.HeaderType == "" || campaign.Template.HeaderType == "TEXT" {
+			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Template does not have a media header", nil, "")
+		}
 	}
 
 	// Parse multipart form
@@ -931,14 +985,17 @@ func (a *App) UploadCampaignMedia(r *fastglue.Request) error {
 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Unsupported file type: "+mimeType, nil, "")
 	}
 
-	// Upload to WhatsApp
-	waAccount := a.toWhatsAppAccount(account)
+	// Upload to WhatsApp Cloud API when using Cloud API; WhatsApp Web uploads on send.
+	mediaID := "local"
+	if !account.IsWhatsAppWeb() {
+		waAccount := a.toWhatsAppAccount(account)
 
-	ctx := r.RequestCtx
-	mediaID, err := a.WhatsApp.UploadMedia(ctx, waAccount, data, mimeType, fileHeader.Filename)
-	if err != nil {
-		a.Log.Error("Failed to upload media to WhatsApp", "error", err)
-		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to upload media to WhatsApp", nil, "")
+		ctx := r.RequestCtx
+		mediaID, err = a.WhatsApp.UploadMedia(ctx, waAccount, data, mimeType, fileHeader.Filename)
+		if err != nil {
+			a.Log.Error("Failed to upload media to WhatsApp", "error", err)
+			return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to upload media to WhatsApp", nil, "")
+		}
 	}
 
 	// Save file locally for preview

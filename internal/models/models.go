@@ -302,10 +302,18 @@ func (CustomAction) TableName() string {
 }
 
 // WhatsAppAccount represents a WhatsApp Business Account
+const (
+	ConnectionTypeCloudAPI    = "cloud_api"
+	ConnectionTypeWhatsAppWeb = "whatsapp_web"
+)
+
 type WhatsAppAccount struct {
 	BaseModel
 	OrganizationID     uuid.UUID `gorm:"type:uuid;index;not null" json:"organization_id"`
 	Name               string    `gorm:"size:100;uniqueIndex:idx_wa_org_name;not null" json:"name"` // Unique per org, used as reference
+	ConnectionType     string    `gorm:"size:30;default:'cloud_api';not null" json:"connection_type"`
+	DeviceJID          string    `gorm:"column:device_jid;size:150" json:"device_jid,omitempty"`
+	PhoneNumber        string    `gorm:"size:30" json:"phone_number,omitempty"`
 	AppID              string    `gorm:"size:100" json:"app_id"`                                    // Meta App ID
 	PhoneID            string    `gorm:"size:100;not null" json:"phone_id"`
 	BusinessID         string    `gorm:"size:100;not null" json:"business_id"`
@@ -335,6 +343,12 @@ type WhatsAppAccount struct {
 
 func (WhatsAppAccount) TableName() string {
 	return "whatsapp_accounts"
+}
+
+// IsWhatsAppWeb reports whether this account connects directly via WhatsApp Web (linked device)
+// rather than the official Meta Cloud API.
+func (a *WhatsAppAccount) IsWhatsAppWeb() bool {
+	return a != nil && a.ConnectionType == ConnectionTypeWhatsAppWeb
 }
 
 // ToWAAccount converts the model to the whatsapp client's Account type.

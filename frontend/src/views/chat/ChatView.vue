@@ -183,8 +183,16 @@ const {
 const customActions = ref<CustomAction[]>([])
 const executingActionId = ref<string | null>(null)
 
+const isSelectedAccountWhatsAppWeb = computed(() => {
+  const acct = selectedAccount.value
+    ? orgAccounts.value.find(account => account.name === selectedAccount.value)
+    : orgAccounts.value.find(account => account.is_default_outgoing) || orgAccounts.value[0]
+  return acct?.connection_type === 'whatsapp_web'
+})
+
 // Service window state
 const isServiceWindowExpired = computed(() => {
+  if (isSelectedAccountWhatsAppWeb.value) return false
   const contact = contactsStore.currentContact
   if (!contact) return false
   return contact.service_window_open === false
@@ -564,6 +572,7 @@ async function selectContact(id: string) {
 
     // Auto-select account and filter client-side (avoids a second fetch)
     if (orgAccounts.value.length > 1) {
+      const defaultOutgoing = orgAccounts.value.find(a => a.is_default_outgoing)
       // Find account of the most recent incoming message
       for (let i = contactsStore.messages.length - 1; i >= 0; i--) {
         const msg = contactsStore.messages[i]
@@ -572,9 +581,27 @@ async function selectContact(id: string) {
           break
         }
       }
-      // Fallback to contact's default account, then first org account
       if (!selectedAccount.value) {
-        selectedAccount.value = contact.whatsapp_account || contactAccounts.value[0] || orgAccounts.value[0]?.name
+        const contactAccountName = contact.whatsapp_account
+        const hasSuccessfulOnContactAcct = contactsStore.messages.some(
+          (m: any) => m.whatsapp_account === contactAccountName && m.status !== 'failed'
+        )
+        const contactAcctObj = orgAccounts.value.find(a => a.name === contactAccountName)
+        if (
+          defaultOutgoing &&
+          contactAccountName &&
+          contactAccountName !== defaultOutgoing.name &&
+          contactAcctObj?.connection_type !== 'whatsapp_web' &&
+          !hasSuccessfulOnContactAcct
+        ) {
+          selectedAccount.value = defaultOutgoing.name
+        } else {
+          selectedAccount.value =
+            contactAccountName ||
+            defaultOutgoing?.name ||
+            contactAccounts.value[0] ||
+            orgAccounts.value[0]?.name
+        }
       }
       if (selectedAccount.value) {
         contactsStore.setAccountFilter(selectedAccount.value)
@@ -587,6 +614,17 @@ async function selectContact(id: string) {
       selectedAccount.value = contactAccounts.value[0]
     } else if (contact.whatsapp_account) {
       selectedAccount.value = contact.whatsapp_account
+    }
+
+    // Ignore stale or deleted account names stored on old contacts/messages.
+    // When only one account is configured, it is the unambiguous outgoing target.
+    if (selectedAccount.value && orgAccounts.value.length > 0) {
+      if (!orgAccounts.value.some(account => account.name === selectedAccount.value)) {
+        selectedAccount.value =
+          orgAccounts.value.find(account => account.is_default_outgoing)?.name ||
+          orgAccounts.value[0]?.name ||
+          null
+      }
     }
 
     // Tell WebSocket server which contact we're viewing
@@ -696,7 +734,7 @@ async function retryMessage(message: Message) {
       message.message_type,
       content,
       undefined,
-      message.whatsapp_account || selectedAccount.value || undefined
+      selectedAccount.value || message.whatsapp_account || undefined
     )
 
     // Remove the failed message from the list after successful retry
@@ -1042,6 +1080,11 @@ function handleTemplateWithParams(template: any, paramNames: string[]) {
 async function sendTemplateMessage() {
   if (!contactsStore.currentContact || !selectedTemplate.value) return
 
+  const validAccountName =
+    orgAccounts.value.find(account => account.name === selectedAccount.value)?.name ||
+    orgAccounts.value.find(account => account.is_default_outgoing)?.name ||
+    orgAccounts.value[0]?.name
+
   // Validate header param (separate ref so it can hold its own value even
   // when the body has a {{1}} that would otherwise collide). Auto-resolved
   // context tokens are exempt — their value comes from the conversation.
@@ -1089,7 +1132,7 @@ async function sendTemplateMessage() {
       contactsStore.currentContact.id,
       selectedTemplate.value.name,
       templateParamValues.value,
-      selectedAccount.value || undefined,
+      validAccountName,
       templateHeaderFile.value || undefined,
       buttonParams,
       headerParams

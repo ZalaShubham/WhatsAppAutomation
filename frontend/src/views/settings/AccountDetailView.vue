@@ -3,7 +3,7 @@ import { ref, computed, onMounted, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
-import { api } from '@/services/api'
+import { api, accountsService } from '@/services/api'
 import { toast } from '@/lib/toast'
 import { getErrorMessage } from '@/lib/api-utils'
 import { getQualityBadgeVariant, getQualityRatingLabel, getVerificationBadgeVariant, getVerificationStatusLabel, formatLimitTier } from '@/lib/utils'
@@ -13,6 +13,7 @@ import MetadataPanel from '@/components/shared/MetadataPanel.vue'
 import AuditLogPanel from '@/components/shared/AuditLogPanel.vue'
 import UnsavedChangesDialog from '@/components/shared/UnsavedChangesDialog.vue'
 import BusinessProfileDialog from './BusinessProfileDialog.vue'
+import WhatsAppWebPairModal from '@/components/settings/WhatsAppWebPairModal.vue'
 import { IconButton } from '@/components/shared'
 import Modal from '@/components/oat/Modal.vue'
 import {
@@ -28,11 +29,16 @@ import {
   TestTube2,
   Check,
   X,
+  Grid3X3,
+  LogOut,
 } from '@/lib/icons'
 
 interface WhatsAppAccount {
   id: string
   name: string
+  connection_type?: string
+  device_jid?: string
+  waweb_status?: string
   app_id: string
   phone_id: string
   business_id: string
@@ -83,6 +89,10 @@ const hasChanges = ref(false)
 const deleteDialogOpen = ref(false)
 const testResult = ref<TestResult | null>(null)
 const testingConnection = ref(false)
+const relinkOpen = ref(false)
+const reconnecting = ref(false)
+const disconnecting = ref(false)
+const isWhatsAppWeb = computed(() => !isNew.value && account.value?.connection_type === 'whatsapp_web')
 const subscribing = ref(false)
 const isProfileDialogOpen = ref(false)
 
@@ -153,7 +163,7 @@ function syncForm() {
 }
 
 async function save() {
-  if (!form.value.name.trim() || !form.value.phone_id.trim() || !form.value.business_id.trim()) {
+  if (!form.value.name.trim() || (!isWhatsAppWeb.value && (!form.value.phone_id.trim() || !form.value.business_id.trim()))) {
     toast.error(t('accounts.fillRequired', 'Name, Phone ID, and Business ID are required'))
     return
   }
@@ -235,6 +245,38 @@ async function subscribeApp() {
   }
 }
 
+async function reconnectWAWeb() {
+  if (!account.value) return
+  reconnecting.value = true
+  try {
+    await accountsService.reconnectWhatsAppWeb(account.value.id)
+    toast.success(t('accounts.waWebReconnectedToast', 'WhatsApp Web session reconnecting...'))
+    await loadAccount()
+  } catch (e) {
+    toast.error(getErrorMessage(e, t('accounts.connectionFailed', 'Connection failed')))
+  } finally {
+    reconnecting.value = false
+  }
+}
+
+async function disconnectWAWeb() {
+  if (!account.value) return
+  disconnecting.value = true
+  try {
+    await accountsService.logoutWhatsAppWeb(account.value.id)
+    toast.success(t('accounts.waWebDisconnectedToast', 'WhatsApp Web device unlinked'))
+    await loadAccount()
+  } catch (e) {
+    toast.error(getErrorMessage(e, t('common.failed', 'Action failed')))
+  } finally {
+    disconnecting.value = false
+  }
+}
+
+async function handleRelinked() {
+  await loadAccount()
+}
+
 async function copyToClipboard(text: string) {
   try {
     await navigator.clipboard.writeText(text)
@@ -270,13 +312,25 @@ onMounted(async () => {
           <RefreshCw v-if="!testingConnection" :size="16" />
           {{ $t('accounts.test', 'Test') }}
         </button>
-        <button v-if="!isNew && account" type="button" class="outline small" :aria-busy="subscribing" :disabled="subscribing" @click="subscribeApp">
+        <button v-if="!isNew && account && !isWhatsAppWeb" type="button" class="outline small" :aria-busy="subscribing" :disabled="subscribing" @click="subscribeApp">
           <Bell v-if="!subscribing" :size="16" />
           {{ $t('accounts.subscribe', 'Subscribe') }}
         </button>
-        <button v-if="!isNew && account" type="button" class="outline small" @click="isProfileDialogOpen = true">
+        <button v-if="!isNew && account && !isWhatsAppWeb" type="button" class="outline small" @click="isProfileDialogOpen = true">
           <Store :size="16" />
           {{ $t('accounts.businessProfile', 'Profile') }}
+        </button>
+        <button v-if="isWhatsAppWeb && canWrite && account?.waweb_status !== 'connected'" type="button" class="outline small" @click="relinkOpen = true">
+          <Grid3X3 :size="16" />
+          {{ $t('accounts.relinkDevice', 'Link Device') }}
+        </button>
+        <button v-if="isWhatsAppWeb && canWrite && account?.device_jid && account?.waweb_status !== 'connected'" type="button" class="outline small" :aria-busy="reconnecting" :disabled="reconnecting" @click="reconnectWAWeb">
+          <RefreshCw v-if="!reconnecting" :size="16" />
+          {{ $t('accounts.reconnect', 'Reconnect') }}
+        </button>
+        <button v-if="isWhatsAppWeb && canWrite && account?.waweb_status === 'connected'" type="button" class="outline small" :aria-busy="disconnecting" :disabled="disconnecting" @click="disconnectWAWeb">
+          <LogOut v-if="!disconnecting" :size="16" />
+          {{ $t('accounts.disconnect', 'Unlink Device') }}
         </button>
         <button v-if="canWrite && (hasChanges || isNew)" type="button" class="small" :aria-busy="isSaving" :disabled="isSaving" @click="save">
           <Save v-if="!isSaving" :size="16" /> {{ isSaving ? $t('common.saving', 'Saving...') : isNew ? $t('common.create') : $t('common.save') }}
@@ -344,6 +398,26 @@ onMounted(async () => {
       </div>
     </article>
 
+    <!-- WhatsApp Web Session Card -->
+    <article v-if="isWhatsAppWeb && account" class="card">
+      <header class="hstack justify-between">
+        <h3>{{ $t('accounts.waWebSession', 'WhatsApp Web Session') }}</h3>
+        <span class="badge" :data-variant="account.waweb_status === 'connected' ? 'success' : 'secondary'">
+          {{ account.waweb_status || account.status }}
+        </span>
+      </header>
+      <div class="row">
+        <div class="col-6">
+          <small class="text-light">{{ $t('accounts.linkedPhone', 'Linked Phone') }}</small>
+          <div><code>{{ account.phone_number ? `+${account.phone_number}` : $t('accounts.notLinked', 'Not linked') }}</code></div>
+        </div>
+        <div v-if="account.device_jid" class="col-6">
+          <small class="text-light">Device JID</small>
+          <div><code class="truncate">{{ account.device_jid }}</code></div>
+        </div>
+      </div>
+    </article>
+
     <!-- Account Details Card -->
     <article class="card">
       <header class="hstack justify-between">
@@ -360,6 +434,7 @@ onMounted(async () => {
 
       <hr>
 
+      <template v-if="!isWhatsAppWeb">
       <div class="row">
         <div class="col-6">
           <label data-field>
@@ -416,6 +491,7 @@ onMounted(async () => {
           </label>
         </div>
       </div>
+      </template>
 
       <hr>
 
@@ -437,7 +513,7 @@ onMounted(async () => {
               <input type="checkbox" role="switch" v-model="form.auto_read_receipt" :disabled="!canWrite" />
             </span>
           </label>
-          <label data-field>
+          <label v-if="!isWhatsAppWeb" data-field>
             <span class="hstack justify-between">
               <span>{{ $t('accounts.businessCallingEnabled', 'Business Calling enabled') }}</span>
               <input type="checkbox" role="switch" v-model="form.business_calling_enabled" :disabled="!canWrite" />
@@ -449,7 +525,7 @@ onMounted(async () => {
     </article>
 
     <!-- Webhook Config Card -->
-    <article v-if="!isNew" class="card">
+    <article v-if="!isNew && !isWhatsAppWeb" class="card">
       <header>
         <h3>{{ $t('accounts.webhookConfig', 'Webhook Configuration') }}</h3>
       </header>
@@ -489,7 +565,7 @@ onMounted(async () => {
       />
 
       <!-- Setup Guide -->
-      <article class="card">
+      <article v-if="!isWhatsAppWeb" class="card">
         <header>
           <h3>{{ $t('accounts.setupGuide', 'Setup Guide') }}</h3>
         </header>
@@ -506,6 +582,13 @@ onMounted(async () => {
   </DetailPageLayout>
 
   <!-- Delete Confirmation -->
+  <WhatsAppWebPairModal
+    v-model:open="relinkOpen"
+    :account-id="account?.id"
+    :initial-name="account?.name"
+    @linked="handleRelinked"
+  />
+
   <Modal v-model:open="deleteDialogOpen" alert :title="$t('accounts.deleteAccount', 'Delete Account')">
     <p>{{ $t('accounts.deleteAccountConfirm', 'Are you sure? This cannot be undone.') }}</p>
     <template #footer>

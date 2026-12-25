@@ -331,7 +331,7 @@ func TestApp_ImportRecipients_ConcurrentImports(t *testing.T) {
 
 func TestApp_ImportRecipients_IndependentCampaigns(t *testing.T) {
 	app, first := newRecipientImportCampaign(t)
-	second := createTestCampaign(t, app, first.OrganizationID, first.TemplateID, first.CreatedBy, first.WhatsAppAccount, models.CampaignStatusDraft)
+	second := createTestCampaign(t, app, first.OrganizationID, *first.TemplateID, first.CreatedBy, first.WhatsAppAccount, models.CampaignStatusDraft)
 	for _, campaign := range []*models.BulkMessageCampaign{first, second} {
 		req := recipientImportRequest(t, campaign, []handlers.RecipientRequest{{PhoneNumber: "1234567890"}})
 		require.NoError(t, app.ImportRecipients(req))

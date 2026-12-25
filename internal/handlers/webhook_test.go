@@ -224,7 +224,7 @@ func webhookTestData(t *testing.T, app *App, msgStatus models.MessageStatus) (mo
 		OrganizationID:  org.ID,
 		WhatsAppAccount: waAccount.Name,
 		Name:            "test-campaign-" + uid,
-		TemplateID:      tmpl.ID,
+		TemplateID:      &tmpl.ID,
 		Status:          models.CampaignStatusCompleted,
 		CreatedBy:       user.ID,
 	}

@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/redis/go-redis/v9"
 	"github.com/shridarpatil/whatomate/internal/assignment"
 	"github.com/shridarpatil/whatomate/internal/calling"
@@ -21,6 +22,7 @@ import (
 	"github.com/shridarpatil/whatomate/internal/safehttp"
 	"github.com/shridarpatil/whatomate/internal/storage"
 	"github.com/shridarpatil/whatomate/internal/tts"
+	"github.com/shridarpatil/whatomate/internal/waweb"
 	"github.com/shridarpatil/whatomate/internal/websocket"
 	"github.com/shridarpatil/whatomate/internal/worker"
 	"github.com/shridarpatil/whatomate/pkg/whatsapp"
@@ -225,6 +227,16 @@ func runServer(args []string) {
 	app.S3Client = s3Client
 	lo.Info("Call manager initialized")
 
+	// Initialize WhatsApp Web manager (PostgreSQL-backed whatsmeow sessions)
+	if sqlDB, sqlErr := db.DB(); sqlErr != nil {
+		lo.Warn("Failed to obtain SQL DB handle for WhatsApp Web", "error", sqlErr)
+	} else if waWebMgr, waErr := waweb.NewManager(context.Background(), sqlDB, lo); waErr != nil {
+		lo.Warn("Failed to initialize WhatsApp Web manager", "error", waErr)
+	} else {
+		app.WAWeb = waWebMgr
+		app.StartWAWeb()
+	}
+
 	// Initialize TTS if configured (requires piper binary + model)
 	if cfg.TTS.PiperBinary != "" && cfg.TTS.PiperModel != "" {
 		app.TTS = &tts.PiperTTS{
@@ -289,6 +301,7 @@ func runServer(args []string) {
 			if err != nil {
 				lo.Fatal("Failed to create worker", "error", err, "worker_num", i+1)
 			}
+			w.WAWeb = app.WAWeb
 			workers = append(workers, w)
 
 			workerNum := i + 1
@@ -315,6 +328,12 @@ func runServer(args []string) {
 	lo.Info("Stopping campaign stats subscriber...")
 	app.StopCampaignStatsSubscriber()
 	lo.Info("Campaign stats subscriber stopped")
+
+	// Stop WhatsApp Web clients cleanly
+	if app.WAWeb != nil {
+		lo.Info("Closing WhatsApp Web sessions...")
+		app.WAWeb.Close()
+	}
 
 	// Stop SLA processor
 	lo.Info("Stopping SLA processor...")
@@ -605,10 +624,14 @@ func setupRoutes(g *fastglue.Fastglue, app *handlers.App, lo logf.Logger, basePa
 	// Accounts
 	g.GET("/api/accounts", app.ListAccounts)
 	g.POST("/api/accounts", app.CreateAccount)
+	g.POST("/api/accounts/whatsapp-web/pair", app.PairWhatsAppWeb)
 	g.POST("/api/accounts/exchange-token", app.ExchangeToken) // Embedded signup
 	g.GET("/api/accounts/{id}", app.GetAccount)
 	g.PUT("/api/accounts/{id}", app.UpdateAccount)
 	g.DELETE("/api/accounts/{id}", app.DeleteAccount)
+	g.GET("/api/accounts/{id}/whatsapp-web/status", app.GetWhatsAppWebStatus)
+	g.POST("/api/accounts/{id}/whatsapp-web/reconnect", app.ReconnectWhatsAppWeb)
+	g.POST("/api/accounts/{id}/whatsapp-web/logout", app.LogoutWhatsAppWeb)
 	g.POST("/api/accounts/{id}/register", app.RegisterPhoneNumber) // Embedded signup manual/2fa registration
 	g.POST("/api/accounts/{id}/test", app.TestAccountConnection)
 	g.POST("/api/accounts/{id}/subscribe", app.SubscribeApp)
@@ -691,6 +714,7 @@ func setupRoutes(g *fastglue.Fastglue, app *handlers.App, lo logf.Logger, basePa
 	g.POST("/api/campaigns/{id}/retry-failed", app.RetryFailed)
 	g.GET("/api/campaigns/{id}/progress", app.GetCampaign)
 	g.POST("/api/campaigns/{id}/recipients/import", app.ImportRecipients)
+	g.POST("/api/campaigns/{id}/recipients/from-contacts", app.ImportRecipientsFromContacts)
 	g.GET("/api/campaigns/{id}/recipients", app.GetCampaignRecipients)
 	g.DELETE("/api/campaigns/{id}/recipients/{recipientId}", app.DeleteCampaignRecipient)
 	g.POST("/api/campaigns/{id}/media", app.UploadCampaignMedia)

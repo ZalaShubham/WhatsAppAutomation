@@ -177,7 +177,19 @@ export const apiKeysService = {
 }
 
 export const accountsService = {
-  list: () => api.get('/accounts')
+  list: () => api.get('/accounts'),
+  pairWhatsAppWeb: (data: {
+    account_id?: string
+    name?: string
+    mode: 'qr' | 'phone'
+    phone_number?: string
+    is_default_incoming?: boolean
+    is_default_outgoing?: boolean
+    auto_read_receipt?: boolean
+  }) => api.post('/accounts/whatsapp-web/pair', data),
+  getWhatsAppWebStatus: (id: string) => api.get(`/accounts/${id}/whatsapp-web/status`),
+  reconnectWhatsAppWeb: (id: string) => api.post(`/accounts/${id}/whatsapp-web/reconnect`),
+  logoutWhatsAppWeb: (id: string) => api.post(`/accounts/${id}/whatsapp-web/logout`),
 }
 
 export const contactsService = {
@@ -350,6 +362,8 @@ export const campaignsService = {
   getRecipients: (id: string) => api.get(`/campaigns/${id}/recipients`),
   addRecipients: (id: string, recipients: Array<{ phone_number: string; recipient_name?: string; template_params?: Record<string, any> }>) =>
     api.post(`/campaigns/${id}/recipients/import`, { recipients }),
+  addRecipientsFromContacts: (id: string, data: { contact_ids?: string[]; tags?: string[]; all?: boolean }) =>
+    api.post(`/campaigns/${id}/recipients/from-contacts`, data),
   deleteRecipient: (campaignId: string, recipientId: string) =>
     api.delete(`/campaigns/${campaignId}/recipients/${recipientId}`),
   // Media
@@ -1140,7 +1154,7 @@ export interface CallTransfer {
   caller_phone: string
   contact_id: string
   whatsapp_account: string
-  status: 'waiting' | 'connected' | 'completed' | 'abandoned' | 'no_answer'
+  status: 'waiting' | 'connecting' | 'connected' | 'completed' | 'abandoned' | 'no_answer'
   team_id?: string
   agent_id?: string
   initiating_agent_id?: string

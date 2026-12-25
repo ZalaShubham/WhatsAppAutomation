@@ -77,7 +77,7 @@ func createAnalyticsTestCampaign(t *testing.T, app *handlers.App, orgID, created
 		OrganizationID:  orgID,
 		WhatsAppAccount: "test-account",
 		Name:            "Test Campaign " + uuid.New().String()[:8],
-		TemplateID:      templateID,
+		TemplateID:      &templateID,
 		Status:          models.CampaignStatus(status),
 		CreatedBy:       createdBy,
 	}

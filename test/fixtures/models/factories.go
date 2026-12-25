@@ -484,6 +484,10 @@ type CampaignBuilder struct {
 // NewCampaign creates a new campaign builder with default values.
 func NewCampaign(orgID, templateID, creatorID uuid.UUID, accountName string) *CampaignBuilder {
 	id := uuid.New()
+	var tmplPtr *uuid.UUID
+	if templateID != uuid.Nil {
+		tmplPtr = &templateID
+	}
 	return &CampaignBuilder{
 		campaign: models.BulkMessageCampaign{
 			BaseModel: models.BaseModel{
@@ -494,7 +498,7 @@ func NewCampaign(orgID, templateID, creatorID uuid.UUID, accountName string) *Ca
 			OrganizationID:  orgID,
 			WhatsAppAccount: accountName,
 			Name:            "Test Campaign " + id.String()[:8],
-			TemplateID:      templateID,
+			TemplateID:      tmplPtr,
 			Status:          models.CampaignStatusDraft,
 			TotalRecipients: 0,
 			SentCount:       0,

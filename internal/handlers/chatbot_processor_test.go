@@ -878,3 +878,23 @@ func TestProcessMarketingPreference_ByBSUID(t *testing.T) {
 	require.NoError(t, app.DB.First(&reloaded, "id = ?", contact.ID).Error)
 	assert.True(t, reloaded.MarketingOptOut)
 }
+
+func TestNormalizeGoogleModelAndTokens(t *testing.T) {
+	t.Parallel()
+
+	m, tok := normalizeGoogleModelAndTokens("gemini-2.0-flash", 500)
+	assert.Equal(t, "gemini-3.5-flash-lite", m)
+	assert.Equal(t, 500, tok)
+
+	m, tok = normalizeGoogleModelAndTokens("gemini-2.5-flash", 500)
+	assert.Equal(t, "gemini-3.5-flash-lite", m)
+	assert.Equal(t, 500, tok)
+
+	m, tok = normalizeGoogleModelAndTokens("gemini-3.7-flash", 500)
+	assert.Equal(t, "gemini-3.7-flash", m)
+	assert.Equal(t, 1500, tok)
+
+	m, tok = normalizeGoogleModelAndTokens("gemini-2.5-pro", 300)
+	assert.Equal(t, "gemini-pro-latest", m)
+	assert.Equal(t, 1500, tok)
+}

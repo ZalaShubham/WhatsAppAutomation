@@ -157,6 +157,7 @@ func (a *App) ListContacts(r *fastglue.Request) error {
 	shouldMask := a.ShouldMaskPhoneNumbers(orgID)
 
 	unreadCounts := a.unreadCountsByContact(contacts)
+	waWebNames := a.waWebAccountNameSet(orgID)
 
 	// Convert to response format
 	response := make([]ContactResponse, len(contacts))
@@ -177,7 +178,7 @@ func (a *App) ListContacts(r *fastglue.Request) error {
 			profileName = utils.MaskIfPhoneNumber(profileName)
 		}
 
-		serviceWindowOpen := c.LastInboundAt != nil && time.Since(*c.LastInboundAt) < 24*time.Hour
+		serviceWindowOpen := waWebNames[c.WhatsAppAccount] || (c.LastInboundAt != nil && time.Since(*c.LastInboundAt) < 24*time.Hour)
 
 		response[i] = ContactResponse{
 			ID:                 c.ID,
@@ -520,6 +521,24 @@ func (a *App) markMessagesAsRead(orgID uuid.UUID, contactID uuid.UUID, contact *
 					// Use timeout context for external API calls
 					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 					defer cancel()
+
+					if account.IsWhatsAppWeb() {
+						if a.WAWeb == nil {
+							return
+						}
+						ids := make([]string, 0, len(unreadMessages))
+						for _, msg := range unreadMessages {
+							if msg.WhatsAppMessageID != "" {
+								ids = append(ids, msg.WhatsAppMessageID)
+							}
+						}
+						if len(ids) > 0 {
+							if err := a.WAWeb.MarkRead(ctx, account.ID, contact.PhoneNumber, ids); err != nil {
+								a.Log.Error("Failed to send WhatsApp Web read receipt", "error", err, "account_id", account.ID)
+							}
+						}
+						return
+					}
 
 					waAccount := a.toWhatsAppAccount(account)
 					for _, msg := range unreadMessages {
@@ -1090,6 +1109,20 @@ func (a *App) sendWhatsAppReaction(account *models.WhatsAppAccount, contact *mod
 		return
 	}
 
+	if account.IsWhatsAppWeb() {
+		if a.WAWeb == nil {
+			a.Log.Warn("Cannot send WhatsApp Web reaction - manager not initialized")
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		isFromMe := message.Direction == models.DirectionOutgoing
+		if _, err := a.WAWeb.SendReaction(ctx, account.ID, contact.PhoneNumber, message.WhatsAppMessageID, emoji, isFromMe); err != nil {
+			a.Log.Error("Failed to send WhatsApp Web reaction", "error", err, "message_id", message.ID)
+		}
+		return
+	}
+
 	url := fmt.Sprintf("%s/%s/%s/messages", a.Config.WhatsApp.BaseURL, account.APIVersion, account.PhoneID)
 
 	payload := map[string]any{
@@ -1612,8 +1645,9 @@ func (a *App) buildContactResponse(contact *models.Contact, orgID uuid.UUID) Con
 		profileName = utils.MaskIfPhoneNumber(profileName)
 	}
 
-	// 24-hour service window: open if customer messaged within the last 24 hours.
-	serviceWindowOpen := contact.LastInboundAt != nil && time.Since(*contact.LastInboundAt) < 24*time.Hour
+	// 24-hour service window: always open for WhatsApp Web accounts, or open if customer messaged within 24 hours.
+	waWebNames := a.waWebAccountNameSet(orgID)
+	serviceWindowOpen := waWebNames[contact.WhatsAppAccount] || (contact.LastInboundAt != nil && time.Since(*contact.LastInboundAt) < 24*time.Hour)
 
 	return ContactResponse{
 		ID:                 contact.ID,
