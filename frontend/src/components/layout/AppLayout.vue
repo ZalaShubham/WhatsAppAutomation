@@ -3,7 +3,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
-import { MessageSquare, Menu } from '@/lib/icons'
+import { MessageSquare, Menu, ChevronLeft, ChevronRight } from '@/lib/icons'
 import { wsService } from '@/services/websocket'
 import { authService } from '@/services/api'
 import OrganizationSwitcher from './OrganizationSwitcher.vue'
@@ -87,6 +87,13 @@ const isSettings = computed(() => route.path === '/settings' || route.path.start
 const mainSections = computed(() => navSections.value.filter(s => !s.pinBottom))
 const bottomSections = computed(() => navSections.value.filter(s => s.pinBottom))
 
+const SIDEBAR_COLLAPSED_KEY = 'whatomate_sidebar_collapsed'
+const sidebarCollapsed = ref(localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === 'true')
+const toggleSidebarCollapsed = () => {
+  sidebarCollapsed.value = !sidebarCollapsed.value
+  localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(sidebarCollapsed.value))
+}
+
 // On phones the sidebar is an overlay: data-sidebar-open means it is shown. Close it after navigating.
 const sidebarOpen = ref(false)
 let observer: MutationObserver | null = null
@@ -114,7 +121,7 @@ const handleLogout = async () => {
 </script>
 
 <template>
-  <div ref="layout" data-sidebar-layout>
+  <div ref="layout" data-sidebar-layout :data-sidebar-collapsed="sidebarCollapsed || undefined">
     <!-- Skip link for accessibility -->
     <a href="#main-content" class="skip-link">{{ $t('nav.skipToMain') }}</a>
 
@@ -131,8 +138,20 @@ const handleLogout = async () => {
 
     <aside data-sidebar :aria-label="t('nav.sidebar')">
       <!-- Current organization (logo + name); opens the organization menu -->
-      <header>
+      <header class="sidebar-header">
         <OrganizationSwitcher />
+        <button
+          type="button"
+          class="ghost icon small shrink-0"
+          data-sidebar-collapse-btn
+          :aria-label="sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'"
+          :aria-expanded="!sidebarCollapsed"
+          :title="sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'"
+          @click="toggleSidebarCollapsed"
+        >
+          <ChevronRight v-if="sidebarCollapsed" :size="16" aria-hidden="true" />
+          <ChevronLeft v-else :size="16" aria-hidden="true" />
+        </button>
       </header>
 
       <nav :aria-label="t('nav.mainNavigation')">
@@ -145,6 +164,7 @@ const handleLogout = async () => {
               <RouterLink
                 :to="item.path"
                 :aria-current="item.active ? 'page' : undefined"
+                :title="sidebarCollapsed ? $t(item.name) : undefined"
                 @click="closeMobileSidebar"
               >
                 <component :is="item.icon" :size="16" aria-hidden="true" />
@@ -177,6 +197,7 @@ const handleLogout = async () => {
               <RouterLink
                 :to="item.path"
                 :aria-current="item.active ? 'page' : undefined"
+                :title="sidebarCollapsed ? $t(item.name) : undefined"
                 @click="closeMobileSidebar"
               >
                 <component :is="item.icon" :size="16" aria-hidden="true" />
