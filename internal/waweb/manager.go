@@ -289,9 +289,12 @@ func (m *Manager) Reconnect(accountID uuid.UUID, accountName, deviceJID string) 
 			snap := sess.snapshot()
 			return &snap, nil
 		}
-		m.detachClientLocked(sess)
+		cli, handlerID := m.takeClientLocked(sess)
+		sess.mu.Unlock()
+		disconnectClient(cli, handlerID)
+	} else {
+		sess.mu.Unlock()
 	}
-	sess.mu.Unlock()
 
 	device, err := m.container.GetDevice(m.ctx, parsedJID)
 	if err != nil {
@@ -347,10 +350,7 @@ func (m *Manager) Logout(ctx context.Context, accountID uuid.UUID, deviceJID str
 			sess.pairCancel()
 			sess.pairCancel = nil
 		}
-		cli := sess.client
-		handlerID := sess.handlerID
-		sess.client = nil
-		sess.handlerID = 0
+		cli, handlerID := m.takeClientLocked(sess)
 		sess.mu.Unlock()
 
 		if cli != nil {
@@ -411,8 +411,9 @@ func (m *Manager) Close() {
 			s.pairCancel()
 			s.pairCancel = nil
 		}
-		m.detachClientLocked(s)
+		cli, handlerID := m.takeClientLocked(s)
 		s.mu.Unlock()
+		disconnectClient(cli, handlerID)
 	}
 }
 
@@ -433,16 +434,22 @@ func (m *Manager) getOrCreateSession(accountID uuid.UUID, accountName string) *m
 	return sess
 }
 
-func (m *Manager) detachClientLocked(sess *managedSession) {
-	if sess.client == nil {
+func (m *Manager) takeClientLocked(sess *managedSession) (*whatsmeow.Client, uint32) {
+	cli := sess.client
+	handlerID := sess.handlerID
+	sess.client = nil
+	sess.handlerID = 0
+	return cli, handlerID
+}
+
+func disconnectClient(cli *whatsmeow.Client, handlerID uint32) {
+	if cli == nil {
 		return
 	}
-	if sess.handlerID != 0 {
-		sess.client.RemoveEventHandler(sess.handlerID)
-		sess.handlerID = 0
+	if handlerID != 0 {
+		cli.RemoveEventHandler(handlerID)
 	}
-	sess.client.Disconnect()
-	sess.client = nil
+	cli.Disconnect()
 }
 
 func (m *Manager) setDisconnectedStatus(sess *managedSession, status, errMsg string) {

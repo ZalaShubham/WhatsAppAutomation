@@ -712,7 +712,10 @@ func SeedDefaultWidgetsForOrg(db *gorm.DB, orgID, userID uuid.UUID) error {
 		Description  string
 		DataSource   string
 		DisplayType  string
+		ChartType    string
+		GroupByField string
 		Color        string
+		Size         string
 		Config       models.JSONB
 		DisplayOrder int
 		GridX        int
@@ -720,18 +723,24 @@ func SeedDefaultWidgetsForOrg(db *gorm.DB, orgID, userID uuid.UUID) error {
 		GridW        int
 		GridH        int
 	}{
-		{"Total Messages", "Total number of messages sent and received", "messages", "number", "blue", nil, 1, 0, 0, 3, 3},
-		{"Active Contacts", "Number of contacts with recent activity", "contacts", "number", "green", nil, 2, 3, 0, 3, 3},
-		{"Chatbot Sessions", "Active chatbot conversation sessions", "sessions", "number", "purple", nil, 3, 6, 0, 3, 3},
-		{"Total Campaigns", "Number of bulk message campaigns", "campaigns", "number", "orange", nil, 4, 9, 0, 3, 3},
-		{"Recent Messages", "Latest conversations from your contacts", "messages", "table", "", nil, 5, 0, 3, 6, 8},
-		{"Quick Actions", "Common tasks and shortcuts", "shortcuts", "shortcuts", "", models.JSONB{"shortcuts": []any{"chat", "campaigns", "templates", "chatbot"}}, 6, 6, 3, 6, 8},
+		{"Total Messages", "Total number of messages sent and received", "messages", "number", "", "", "blue", "small", nil, 1, 0, 0, 3, 3},
+		{"Active Contacts", "Number of contacts with recent activity", "contacts", "number", "", "", "green", "small", nil, 2, 3, 0, 3, 3},
+		{"Chatbot Sessions", "Active chatbot conversation sessions", "sessions", "number", "", "", "purple", "small", nil, 3, 6, 0, 3, 3},
+		{"Total Campaigns", "Number of bulk message campaigns", "campaigns", "number", "", "", "orange", "small", nil, 4, 9, 0, 3, 3},
+		{"Messages", "Message activity by status", "messages", "chart", "line", "status", "blue", "large", nil, 5, 0, 3, 6, 7},
+		{"Campaigns", "Campaign delivery breakdown", "campaigns", "chart", "pie", "message_status", "orange", "large", nil, 6, 6, 3, 6, 7},
+		{"Recent Messages", "Latest conversations from your contacts", "messages", "table", "", "", "", "small", nil, 7, 0, 10, 6, 8},
+		{"Quick Actions", "Common tasks and shortcuts", "shortcuts", "shortcuts", "", "", "", "small", models.JSONB{"shortcuts": []any{"chat", "campaigns", "templates", "chatbot"}}, 8, 6, 10, 6, 8},
 	}
 
 	for _, wd := range defaultWidgetsData {
 		displayType := wd.DisplayType
 		if displayType == "" {
 			displayType = "number"
+		}
+		size := wd.Size
+		if size == "" {
+			size = "small"
 		}
 		widget := models.Widget{
 			BaseModel:      models.BaseModel{ID: uuid.New()},
@@ -742,9 +751,11 @@ func SeedDefaultWidgetsForOrg(db *gorm.DB, orgID, userID uuid.UUID) error {
 			DataSource:     wd.DataSource,
 			Metric:         "count",
 			DisplayType:    displayType,
+			ChartType:      wd.ChartType,
+			GroupByField:   wd.GroupByField,
 			ShowChange:     displayType == "number",
 			Color:          wd.Color,
-			Size:           "small",
+			Size:           size,
 			Config:         wd.Config,
 			DisplayOrder:   wd.DisplayOrder,
 			GridX:          wd.GridX,

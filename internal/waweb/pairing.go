@@ -62,7 +62,7 @@ func (m *Manager) StartPairing(ctx context.Context, opts PairOptions) (*SessionS
 		sess.pairCancel()
 		sess.pairCancel = nil
 	}
-	m.detachClientLocked(sess)
+	prevCli, prevHandlerID := m.takeClientLocked(sess)
 
 	device := m.container.NewDevice()
 	cli := whatsmeow.NewClient(device, m.waLog.Sub(opts.AccountName))
@@ -85,17 +85,21 @@ func (m *Manager) StartPairing(ctx context.Context, opts PairOptions) (*SessionS
 		UpdatedAt:   time.Now().UTC(),
 	}
 	sess.mu.Unlock()
+	disconnectClient(prevCli, prevHandlerID)
 
 	cleanupFailure := func() {
 		pairCancel()
 		sess.mu.Lock()
+		var oldCli *whatsmeow.Client
+		var oldHandlerID uint32
 		if sess.client == cli {
 			sess.pairCancel = nil
-			m.detachClientLocked(sess)
+			oldCli, oldHandlerID = m.takeClientLocked(sess)
 		} else {
-			cli.Disconnect()
+			oldCli = cli
 		}
 		sess.mu.Unlock()
+		disconnectClient(oldCli, oldHandlerID)
 	}
 
 	qrChan, err := cli.GetQRChannel(pairCtx)
@@ -251,10 +255,12 @@ func (m *Manager) consumeQRChannel(pairCtx context.Context, sess *managedSession
 			default:
 				err := qrItemToError(item)
 				sess.mu.Lock()
+				var oldCli *whatsmeow.Client
+				var oldHandlerID uint32
 				isCurrentUnpaired := sess.client == cli && !cli.IsLoggedIn()
 				if isCurrentUnpaired {
 					sess.pairCancel = nil
-					m.detachClientLocked(sess)
+					oldCli, oldHandlerID = m.takeClientLocked(sess)
 					sess.status.Status = StatusError
 					sess.status.QRCode = ""
 					sess.status.QRDataURL = ""
@@ -266,6 +272,7 @@ func (m *Manager) consumeQRChannel(pairCtx context.Context, sess *managedSession
 				snap := sess.status
 				sess.mu.Unlock()
 				if isCurrentUnpaired {
+					disconnectClient(oldCli, oldHandlerID)
 					m.emitSessionStatus(snap)
 				}
 				return

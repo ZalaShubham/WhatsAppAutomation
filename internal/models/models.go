@@ -309,8 +309,8 @@ const (
 
 type WhatsAppAccount struct {
 	BaseModel
-	OrganizationID     uuid.UUID `gorm:"type:uuid;index;not null" json:"organization_id"`
-	Name               string    `gorm:"size:100;uniqueIndex:idx_wa_org_name;not null" json:"name"` // Unique per org, used as reference
+	OrganizationID     uuid.UUID `gorm:"type:uuid;index;uniqueIndex:idx_wa_org_name,where:deleted_at IS NULL;not null" json:"organization_id"`
+	Name               string    `gorm:"size:100;uniqueIndex:idx_wa_org_name,where:deleted_at IS NULL;not null" json:"name"` // Unique per org, used as reference
 	ConnectionType     string    `gorm:"size:30;default:'cloud_api';not null" json:"connection_type"`
 	DeviceJID          string    `gorm:"column:device_jid;size:150" json:"device_jid,omitempty"`
 	PhoneNumber        string    `gorm:"size:30" json:"phone_number,omitempty"`
